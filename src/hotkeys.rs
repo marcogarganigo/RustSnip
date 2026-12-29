@@ -22,6 +22,8 @@ pub const MOD_SHIFT_B: u32 = 0x0004;
 pub const MOD_WIN_B: u32 = 0x0008;
 
 pub const VK_SNAPSHOT_U: u32 = 0x2C;
+/// The S key, used for the Win+Shift+S takeover.
+pub const VK_S_U: u32 = 0x53;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParsedHotkey {
@@ -46,6 +48,10 @@ struct HookState {
     /// Window that receives the forwarded key-up for a press taken while suspended.
     repost: isize,
     host: isize,
+    /// Action fired by Win+Shift+S when RustSnip is the default screenshot tool.
+    win_shift_s: Option<i32>,
+    /// True while we swallow an S press that belongs to Win+Shift+S.
+    s_down: bool,
 }
 
 const SUSPENDED_PRESS: i32 = -1;
@@ -55,7 +61,7 @@ static HOOK: OnceLock<Mutex<HookState>> = OnceLock::new();
 static HOOK_HOST: AtomicIsize = AtomicIsize::new(0);
 
 fn hook_state() -> &'static Mutex<HookState> {
-    HOOK.get_or_init(|| Mutex::new(HookState { entries: Vec::new(), suspended: false, down_id: None, swallowed: false, repost: 0, host: 0 }))
+    HOOK.get_or_init(|| Mutex::new(HookState { entries: Vec::new(), suspended: false, down_id: None, swallowed: false, repost: 0, host: 0, win_shift_s: None, s_down: false }))
 }
 
 fn lock_hook() -> std::sync::MutexGuard<'static, HookState> {
@@ -314,6 +320,7 @@ pub fn uninstall_keyboard_hook(hook: isize) {
     st.down_id = None;
     st.swallowed = false;
     st.repost = 0;
+    st.s_down = false;
 }
 
 /// Replaces the Print Screen bindings. A press that is still held keeps its
@@ -322,9 +329,20 @@ pub fn set_hook_entries(entries: Vec<HookEntry>) {
     lock_hook().entries = entries;
 }
 
+/// Sets the action fired by Win+Shift+S while RustSnip is the default
+/// screenshot tool. `None` lets the combination reach Windows again.
+pub fn set_win_shift_s(action: Option<i32>) {
+    let mut st = lock_hook();
+    st.win_shift_s = action;
+    if action.is_none() {
+        st.s_down = false;
+    }
+}
+
 pub fn set_hook_suspended(suspended: bool) {
     let mut st = lock_hook();
     st.suspended = suspended;
+    st.s_down = false;
     if suspended {
         st.down_id = None;
         st.swallowed = false;
@@ -340,6 +358,12 @@ pub fn hook_entry_count() -> usize {
 /// 0x37) for tools and remote sessions that inject keys without a virtual key.
 fn is_printscreen(vk: u32, scan: u32, extended: bool) -> bool {
     vk == VK_SNAPSHOT_U || (vk == 0 && scan == PRINTSCREEN_SCAN && extended)
+}
+
+/// True when an S key event with exactly Win+Shift held is the combination we
+/// take over from the Windows snipping tool.
+fn is_win_shift_s(vk: u32, mods: u32) -> bool {
+    vk == VK_S_U && mods == (MOD_WIN_B | MOD_SHIFT_B)
 }
 
 /// lParam bits of a synthesised WM_KEYDOWN / WM_KEYUP message.
@@ -403,6 +427,33 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
         let msg = wparam.0 as u32;
         let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+        // Win+Shift+S takeover (when RustSnip is the default screenshot tool):
+        // Windows reserves this combination, so a low-level hook is the only
+        // way to claim it. Swallow the S press, its repeats and its release.
+        if (is_down || is_up) && kb.vkCode == VK_S_U {
+            let mut st = lock_hook();
+            if !st.suspended {
+                if is_up {
+                    if st.s_down {
+                        st.s_down = false;
+                        return LRESULT(1);
+                    }
+                } else if st.s_down {
+                    // Auto-repeat while the combination is held: keep it swallowed.
+                    return LRESULT(1);
+                } else if let Some(id) = st.win_shift_s {
+                    if is_win_shift_s(kb.vkCode, modifier_mask()) {
+                        st.s_down = true;
+                        let host = st.host;
+                        drop(st);
+                        if host != 0 {
+                            let _ = PostMessageW(hwnd_from_isize(host), WM_APP_HOOK_ACTION, WPARAM(id as usize), LPARAM(0));
+                        }
+                        return LRESULT(1);
+                    }
+                }
+            }
+        }
         if (is_down || is_up) && is_printscreen(kb.vkCode, kb.scanCode, kb.flags.contains(LLKHF_EXTENDED)) {
             let mut st = lock_hook();
             if is_up {
@@ -508,6 +559,16 @@ mod tests {
         let up = key_lparam(0x37, true, true, true) as u32;
         assert_eq!(up & 0xC000_0000, 0xC000_0000);
         assert_ne!(up & (1 << 29), 0);
+    }
+
+    #[test]
+    fn win_shift_s_takeover_matches_only_the_plain_combination() {
+        assert!(is_win_shift_s(VK_S_U, MOD_WIN_B | MOD_SHIFT_B));
+        assert!(is_win_shift_s(VK_S_U, MOD_SHIFT_B | MOD_WIN_B), "modifier order does not matter");
+        assert!(!is_win_shift_s(VK_S_U, MOD_WIN_B), "Win+S stays with Windows search");
+        assert!(!is_win_shift_s(VK_S_U, MOD_SHIFT_B));
+        assert!(!is_win_shift_s(VK_S_U, MOD_WIN_B | MOD_SHIFT_B | MOD_CONTROL_B));
+        assert!(!is_win_shift_s('A' as u32, MOD_WIN_B | MOD_SHIFT_B));
     }
 
     #[test]

@@ -89,58 +89,60 @@ impl Theme {
         }
     }
 
-    /// RustSnip palette: a warm near-black canvas (dark) or clean white canvas
-    /// (light), hairline borders and the logo orange for primary actions. The
-    /// Windows accent colour is ignored on purpose so every window keeps the
-    /// same look regardless of the wallpaper.
+    /// RustSnip palette: a neutral graphite canvas with a slightly darker
+    /// panel tone for the title bar and sidebar (dark), or a clean off-white
+    /// canvas with a soft grey panel tone (light). Hairline borders, calm
+    /// contrasts and the logo orange kept for primary actions and focus only.
+    /// The Windows accent colour is ignored on purpose so every window keeps
+    /// the same look regardless of the wallpaper.
     pub fn new(dark: bool, _accent_rgb: Option<u32>) -> Self {
         if dark {
             Self {
                 dark,
-                bg: Color::hex(0x0B0B0D, 1.0),
-                bg_alt: Color::hex(0x101013, 1.0),
-                surface: Color::hex(0x141418, 1.0),
-                surface_hover: Color::hex(0x1D1D23, 1.0),
-                surface_active: Color::hex(0x27272F, 1.0),
-                input_bg: Color::hex(0x0E0E11, 1.0),
-                border: Color::new(1.0, 1.0, 1.0, 0.08),
-                border_strong: Color::new(1.0, 1.0, 1.0, 0.16),
-                text: Color::hex(0xF4F4F5, 1.0),
-                text_secondary: Color::hex(0xA1A1AA, 1.0),
-                text_disabled: Color::hex(0x5B5B64, 1.0),
+                bg: Color::hex(0x151518, 1.0),
+                bg_alt: Color::hex(0x0F0F12, 1.0),
+                surface: Color::hex(0x1D1D22, 1.0),
+                surface_hover: Color::hex(0x26262C, 1.0),
+                surface_active: Color::hex(0x31313A, 1.0),
+                input_bg: Color::hex(0x101013, 1.0),
+                border: Color::new(1.0, 1.0, 1.0, 0.07),
+                border_strong: Color::new(1.0, 1.0, 1.0, 0.13),
+                text: Color::hex(0xF2F2F4, 1.0),
+                text_secondary: Color::hex(0x9C9CA7, 1.0),
+                text_disabled: Color::hex(0x5C5C66, 1.0),
                 accent: Color::hex(0xEE8A52, 1.0),
                 accent_hover: Color::hex(0xF59B66, 1.0),
                 accent_pressed: Color::hex(0xD8733B, 1.0),
-                accent_soft: Color::new(0.933, 0.541, 0.322, 0.15),
+                accent_soft: Color::new(0.933, 0.541, 0.322, 0.14),
                 on_accent: Color::hex(0x1C0E06, 1.0),
                 danger: Color::hex(0xF87171, 1.0),
                 danger_hover: Color::hex(0xEF4444, 1.0),
                 danger_soft: Color::new(0.973, 0.443, 0.443, 0.14),
                 success: Color::hex(0xEE8A52, 1.0),
                 warning: Color::hex(0xF0A63C, 1.0),
-                tooltip_bg: Color::hex(0x17171C, 0.98),
-                tooltip_text: Color::hex(0xF4F4F5, 1.0),
-                scrollbar: Color::new(1.0, 1.0, 1.0, 0.16),
-                scrollbar_hover: Color::new(1.0, 1.0, 1.0, 0.30),
+                tooltip_bg: Color::hex(0x1D1D22, 0.98),
+                tooltip_text: Color::hex(0xF2F2F4, 1.0),
+                scrollbar: Color::new(1.0, 1.0, 1.0, 0.14),
+                scrollbar_hover: Color::new(1.0, 1.0, 1.0, 0.28),
             }
         } else {
             Self {
                 dark,
-                bg: Color::hex(0xFAFAFA, 1.0),
-                bg_alt: Color::hex(0xF2F2F3, 1.0),
+                bg: Color::hex(0xF7F7F8, 1.0),
+                bg_alt: Color::hex(0xEFEFF2, 1.0),
                 surface: Color::hex(0xFFFFFF, 1.0),
-                surface_hover: Color::hex(0xEFEFF1, 1.0),
-                surface_active: Color::hex(0xE5E5E8, 1.0),
+                surface_hover: Color::hex(0xE8E8EC, 1.0),
+                surface_active: Color::hex(0xDEDEE3, 1.0),
                 input_bg: Color::hex(0xFFFFFF, 1.0),
-                border: Color::new(0.0, 0.0, 0.0, 0.09),
-                border_strong: Color::new(0.0, 0.0, 0.0, 0.20),
+                border: Color::new(0.0, 0.0, 0.0, 0.08),
+                border_strong: Color::new(0.0, 0.0, 0.0, 0.17),
                 text: Color::hex(0x0A0A0C, 1.0),
-                text_secondary: Color::hex(0x6B6B74, 1.0),
-                text_disabled: Color::hex(0xA1A1AA, 1.0),
+                text_secondary: Color::hex(0x6A6A74, 1.0),
+                text_disabled: Color::hex(0xA0A0AA, 1.0),
                 accent: Color::hex(0xBC4F17, 1.0),
                 accent_hover: Color::hex(0xCC5A1E, 1.0),
                 accent_pressed: Color::hex(0xA3430F, 1.0),
-                accent_soft: Color::new(0.737, 0.31, 0.09, 0.11),
+                accent_soft: Color::new(0.737, 0.31, 0.09, 0.10),
                 on_accent: Color::hex(0xFFFFFF, 1.0),
                 danger: Color::hex(0xDC2626, 1.0),
                 danger_hover: Color::hex(0xEF4444, 1.0),

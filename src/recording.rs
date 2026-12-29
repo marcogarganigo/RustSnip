@@ -447,6 +447,8 @@ fn clear_audio(queue: &AudioQueue) {
 
 struct RecorderShared {
     stop: AtomicBool,
+    /// True when the user discards the recording: stop and delete, do not save.
+    cancel: AtomicBool,
     paused: AtomicBool,
     saving: AtomicBool,
     frames: AtomicU64,
@@ -462,6 +464,7 @@ impl RecorderShared {
     fn new() -> Self {
         Self {
             stop: AtomicBool::new(false),
+            cancel: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             saving: AtomicBool::new(false),
             frames: AtomicU64::new(0),
@@ -485,11 +488,12 @@ struct CtlState {
     shared: Arc<RecorderShared>,
     pause_rect: Rect,
     stop_rect: Rect,
+    discard_rect: Rect,
     mouse: Point,
 }
 
 fn ctl_size(s: f32) -> (i32, i32) {
-    ((404.0 * s).round() as i32, (44.0 * s).round() as i32)
+    ((512.0 * s).round() as i32, (44.0 * s).round() as i32)
 }
 
 pub fn register(icon: HICON) {
@@ -573,6 +577,7 @@ pub fn start_recording(rect: IntRect, gif: bool) {
         shared: shared.clone(),
         pause_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
         stop_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+        discard_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
         mouse: Point::new(-1000.0, -1000.0),
     });
     let raw = Box::into_raw(st);
@@ -802,6 +807,11 @@ fn record_mp4_inner(job: &RecJob) -> Result<(), String> {
     if let Some(e) = failure {
         return Err(e);
     }
+    if shared.cancel.load(Ordering::SeqCst) {
+        // Discarded: close the file cleanly so finish_job can delete it on Windows.
+        let _ = writer.finish();
+        return Err(CANCELED.to_string());
+    }
     if index == 0 {
         return Err(CANCELED.to_string());
     }
@@ -904,6 +914,9 @@ fn record_gif_inner(job: &RecJob) -> Result<(), String> {
     if let Some(e) = failure {
         return Err(e);
     }
+    if shared.cancel.load(Ordering::SeqCst) {
+        return Err(CANCELED.to_string());
+    }
     if frames == 0 && enc_res.is_ok() {
         return Err(CANCELED.to_string());
     }
@@ -936,9 +949,10 @@ fn finish_job(job: RecJob, result: Result<(), String>, kind: MediaKind) {
             pipeline::finish_media(kind, Ok(job.output.clone()), detail, notify, w, h, None, &job.cfg, &job.paths);
         }
         Err(e) if e == CANCELED => {
+            // Delete the discarded file; the control window shows the toast on the
+            // UI thread (WM_APP_REC_DONE), where the toast window is pumped.
             let _ = std::fs::remove_file(&job.output);
             crate::app::lock_shared().recording_active = false;
-            crate::toast::show("Recording canceled", "No file was saved.", crate::toast::ToastKind::Info);
         }
         Err(e) => {
             let _ = std::fs::remove_file(&job.output);
@@ -985,84 +999,122 @@ fn ctl_draw(c: &mut Canvas, st: &mut CtlState) {
     let (w, h) = (ctl_size(s).0 as f32, ctl_size(s).1 as f32);
     c.clear(Color::new(0.0, 0.0, 0.0, 0.0));
     let bar = Rect::new(0.0, 0.0, w, h);
-    let border = if st.theme.dark { Color::new(1.0, 1.0, 1.0, 0.12) } else { st.theme.border };
-    // Squared toolbar in the RustSnip style (6 px radius, hairline border).
-    c.fill_round(bar, 6.0 * s, st.theme.surface.alpha(0.97));
+    let dark = st.theme.dark;
+    let border = if dark { Color::new(1.0, 1.0, 1.0, 0.11) } else { st.theme.border_strong };
+    // Squared single-row toolbar in the RustSnip style: surface tone, hairline border, 6 px radius.
+    c.fill_round(bar, 6.0 * s, st.theme.surface.alpha(0.98));
     c.stroke_round(bar.inset(0.5), 5.5 * s, border, 1.0);
     let fg = st.theme.text;
     let sub = st.theme.text_secondary;
+    let wash = if dark { Color::new(1.0, 1.0, 1.0, 0.08) } else { Color::new(0.0, 0.0, 0.0, 0.06) };
     let sh = &st.shared;
     let paused = sh.paused.load(Ordering::SeqCst);
+    let canceling = sh.cancel.load(Ordering::SeqCst);
     let stopping = sh.stop.load(Ordering::SeqCst) || sh.saving.load(Ordering::SeqCst);
     let countdown = sh.countdown_ms.load(Ordering::SeqCst);
 
-    // Recording dot
-    let dot_c = Point::new(19.0 * s, h * 0.5);
-    if paused {
-        c.fill_round(Rect::new(dot_c.x - 5.0 * s, dot_c.y - 5.0 * s, 10.0 * s, 10.0 * s), 2.0 * s, Color::new(1.0, 1.0, 1.0, 0.40));
+    // ---- right cluster, laid out from the right edge: [Discard] [Pause] [Stop] ----
+    let stop_label = if stopping {
+        if canceling { "Discarding…" } else { "Saving…" }
+    } else {
+        "Stop"
+    };
+    let stop_w = if stopping {
+        c.measure_text(stop_label, 11.5 * s, W_SEMIBOLD).0 + 24.0 * s
+    } else {
+        76.0 * s
+    };
+    let stop_btn = Rect::new(w - 10.0 * s - stop_w, (h - 28.0 * s) * 0.5, stop_w, 28.0 * s);
+    st.stop_rect = stop_btn;
+    let pause_btn = Rect::new(stop_btn.x - 6.0 * s - 28.0 * s, (h - 28.0 * s) * 0.5, 28.0 * s, 28.0 * s);
+    st.pause_rect = pause_btn;
+    let discard_label = "Discard";
+    let discard_w = 12.0 * s + 14.0 * s + 6.0 * s + c.measure_text(discard_label, 12.0 * s, W_MEDIUM).0 + 11.0 * s;
+    let discard_btn = Rect::new(pause_btn.x - 6.0 * s - discard_w, (h - 28.0 * s) * 0.5, discard_w, 28.0 * s);
+    st.discard_rect = discard_btn;
+
+    // ---- left block: status dot, timer, divider, format detail ----
+    let dot_c = Point::new(18.0 * s, h * 0.5);
+    if stopping {
+        c.fill_circle(dot_c, 4.0 * s, sub.alpha(0.45));
+    } else if countdown > 0 {
+        c.fill_circle(dot_c, 4.5 * s, st.theme.accent.alpha(0.9));
+    } else if paused {
+        c.fill_round(Rect::new(dot_c.x - 4.0 * s, dot_c.y - 4.5 * s, 2.6 * s, 9.0 * s), 1.0 * s, sub.alpha(0.7));
+        c.fill_round(Rect::new(dot_c.x + 1.4 * s, dot_c.y - 4.5 * s, 2.6 * s, 9.0 * s), 1.0 * s, sub.alpha(0.7));
     } else {
         let phase = (sh.frames.load(Ordering::SeqCst) / 3) % 2;
-        let a = if countdown > 0 || phase == 0 { 1.0 } else { 0.55 };
-        c.fill_circle(dot_c, 5.5 * s, Color::hex(0xFF453A, a));
+        c.fill_circle(dot_c, 4.5 * s, Color::hex(0xFF5A50, if phase == 0 { 1.0 } else { 0.55 }));
     }
-
-    // Elapsed / countdown (elapsed runs in monospace so the width does not jitter)
-    let elapsed = fmt_elapsed(sh.elapsed_ms.load(Ordering::SeqCst));
-    let (main_text, mono) = if countdown > 0 {
-        (format!("Starts in {:.1}s", countdown as f32 / 1000.0), false)
-    } else if stopped_label(st) {
-        ("Stopping…".to_string(), false)
-    } else if paused {
-        (format!("{elapsed}  ·  Paused"), false)
+    if countdown > 0 {
+        let txt = format!("Starts in {:.1}s", countdown as f32 / 1000.0);
+        c.text(&txt, Rect::new(32.0 * s, 0.0, 150.0 * s, h), 12.5 * s, W_SEMIBOLD, fg, TAlign::Left, TVAlign::Middle, false);
     } else {
-        (elapsed, true)
-    };
-    let main_rect = Rect::new(34.0 * s, 4.0 * s, 170.0 * s, 20.0 * s);
-    if mono {
-        c.text_mono(&main_text, main_rect, 13.5 * s, fg, TAlign::Left, TVAlign::Middle, false);
-    } else {
-        c.text(&main_text, main_rect, 12.5 * s, W_SEMIBOLD, fg, TAlign::Left, TVAlign::Middle, false);
+        // Elapsed time in monospace so the width does not jitter.
+        let elapsed = fmt_elapsed(sh.elapsed_ms.load(Ordering::SeqCst));
+        c.text_mono(&elapsed, Rect::new(30.0 * s, 0.0, 48.0 * s, h), 13.5 * s, if stopping { sub } else { fg }, TAlign::Left, TVAlign::Middle, false);
     }
-    let detail = if st.is_gif {
-        format!("GIF  ·  {} fps  ·  {}×{}", st.fps, st.rect.w, st.rect.h)
-    } else {
-        format!("MP4  ·  {}×{}  ·  {} fps", st.rect.w, st.rect.h, st.fps)
-    };
-    c.text(&detail, Rect::new(34.0 * s, 22.0 * s, 176.0 * s, 15.0 * s), 10.5 * s, W_MEDIUM, sub, TAlign::Left, TVAlign::Middle, false);
-
-    // Audio indicators (MP4 only), between the text block and the pause button.
-    let mut ax = 218.0 * s;
-    let icon_y = (h - 15.0 * s) * 0.5;
-    if !st.is_gif && sh.audio_sys.load(Ordering::SeqCst) {
-        draw_icon(c, Icon::Speaker, Rect::new(ax, icon_y, 15.0 * s, 15.0 * s), sub, 1.0);
-        ax += 19.0 * s;
-    }
+    // Audio indicators (MP4 only) sit just left of the Discard button.
+    let mut ax = discard_btn.x - 8.0 * s;
+    let icon_y = (h - 14.0 * s) * 0.5;
+    let ai_col = if stopping { sub.alpha(0.5) } else { sub };
     if !st.is_gif && sh.audio_mic.load(Ordering::SeqCst) {
-        draw_icon(c, Icon::Mic, Rect::new(ax, icon_y, 15.0 * s, 15.0 * s), sub, 1.0);
+        ax -= 14.0 * s;
+        draw_icon(c, Icon::Mic, Rect::new(ax, icon_y, 14.0 * s, 14.0 * s), ai_col, 1.0);
+        ax -= 5.0 * s;
+    }
+    if !st.is_gif && sh.audio_sys.load(Ordering::SeqCst) {
+        ax -= 14.0 * s;
+        draw_icon(c, Icon::Speaker, Rect::new(ax, icon_y, 14.0 * s, 14.0 * s), ai_col, 1.0);
+    }
+    if countdown == 0 {
+        let mut div_x = 82.0 * s;
+        c.fill_rect(Rect::new(div_x, (h - 16.0 * s) * 0.5, 1.0, 16.0 * s), if dark { Color::new(1.0, 1.0, 1.0, 0.10) } else { st.theme.border });
+        div_x += 11.0 * s;
+        let audio_left = discard_btn.x - 8.0 * s - if st.is_gif { 0.0 } else if ax < discard_btn.x - 8.0 * s { discard_btn.x - 8.0 * s - ax } else { 0.0 };
+        let dw = (audio_left - 8.0 * s - div_x).max(0.0);
+        if paused && !stopping {
+            let txt = ellipsize_text(c, "Paused", 11.5 * s, W_SEMIBOLD, dw);
+            c.text(&txt, Rect::new(div_x, 0.0, dw, h), 11.5 * s, W_SEMIBOLD, st.theme.accent, TAlign::Left, TVAlign::Middle, false);
+        } else {
+            let detail = if st.is_gif {
+                format!("GIF · {} fps · {}×{}", st.fps, st.rect.w, st.rect.h)
+            } else {
+                format!("MP4 · {}×{} · {} fps", st.rect.w, st.rect.h, st.fps)
+            };
+            let col = if stopping { sub.alpha(0.6) } else { sub };
+            let txt = ellipsize_text(c, &detail, 11.5 * s, W_MEDIUM, dw);
+            c.text(&txt, Rect::new(div_x, 0.0, dw, h), 11.5 * s, W_MEDIUM, col, TAlign::Left, TVAlign::Middle, false);
+        }
     }
 
-    // Pause: ghost icon button
-    let pause_btn = Rect::new(w - 134.0 * s, (h - 28.0 * s) * 0.5, 30.0 * s, 28.0 * s);
-    st.pause_rect = pause_btn;
+    // ---- Discard: labelled ghost button, red wash on hover. Stops and deletes the file. ----
+    let discard_hover = !stopping && discard_btn.contains(st.mouse);
+    if discard_hover {
+        c.fill_round(discard_btn, 4.0 * s, st.theme.danger_soft);
+    }
+    let dcol = if stopping { st.theme.text_disabled } else if discard_hover { st.theme.danger } else { sub };
+    draw_icon(c, Icon::Trash, Rect::new(discard_btn.x + 11.0 * s, (h - 14.0 * s) * 0.5, 14.0 * s, 14.0 * s), dcol, 1.0);
+    c.text(discard_label, Rect::new(discard_btn.x + 31.0 * s, discard_btn.y, discard_btn.w - 36.0 * s, discard_btn.h), 12.0 * s, W_MEDIUM, dcol, TAlign::Left, TVAlign::Middle, false);
+
+    // ---- Pause: ghost icon button ----
     let pause_hover = !stopping && pause_btn.contains(st.mouse);
     if pause_hover {
-        c.fill_round(pause_btn, 4.0 * s, Color::new(1.0, 1.0, 1.0, if st.theme.dark { 0.08 } else { 0.06 }));
+        c.fill_round(pause_btn, 4.0 * s, wash);
     }
     draw_icon(
         c,
         if paused { Icon::Play } else { Icon::Pause },
         pause_btn.inset(7.0 * s),
-        if stopping { sub } else if pause_hover { fg } else { fg.alpha(0.82) },
+        if stopping { st.theme.text_disabled } else if pause_hover { fg } else { fg.alpha(0.82) },
         1.0,
     );
 
-    // Stop: primary button
-    let stop_btn = Rect::new(w - 98.0 * s, (h - 28.0 * s) * 0.5, 90.0 * s, 28.0 * s);
-    st.stop_rect = stop_btn;
+    // ---- Stop: primary button, saves the recording ----
     let stop_hover = !stopping && stop_btn.contains(st.mouse);
     if stopping {
-        c.fill_round(stop_btn, 4.0 * s, Color::new(1.0, 1.0, 1.0, if st.theme.dark { 0.08 } else { 0.06 }));
-        c.center_text("Saving…", stop_btn, 12.0 * s, W_SEMIBOLD, sub);
+        c.fill_round(stop_btn, 4.0 * s, wash);
+        c.center_text(stop_label, stop_btn, 11.5 * s, W_SEMIBOLD, sub);
     } else {
         c.fill_round(stop_btn, 4.0 * s, if stop_hover { st.theme.accent_hover } else { st.theme.accent });
         let sq = Rect::new(stop_btn.x + 15.0 * s, stop_btn.center().y - 4.0 * s, 8.0 * s, 8.0 * s);
@@ -1071,8 +1123,23 @@ fn ctl_draw(c: &mut Canvas, st: &mut CtlState) {
     }
 }
 
-fn stopped_label(st: &CtlState) -> bool {
-    st.shared.stop.load(Ordering::SeqCst) || st.shared.saving.load(Ordering::SeqCst)
+/// Cut `text` with an ellipsis so that it fits into `max_w` pixels.
+fn ellipsize_text(c: &Canvas, text: &str, size: f32, weight: i32, max_w: f32) -> String {
+    let (w, _) = c.measure_text(text, size, weight);
+    if w <= max_w {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut n = chars.len();
+    while n > 1 {
+        n -= 1;
+        let mut t: String = chars[..n].iter().collect();
+        t.push('…');
+        if c.measure_text(&t, size, weight).0 <= max_w {
+            return t;
+        }
+    }
+    String::new()
 }
 
 unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1121,6 +1188,11 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 if st.stop_rect.contains(p) {
                     st.shared.stop.store(true, Ordering::SeqCst);
                     st.shared.saving.store(true, Ordering::SeqCst);
+                } else if st.discard_rect.contains(p) && !st.shared.stop.load(Ordering::SeqCst) {
+                    // Discard: stop the capture and drop the file instead of saving it.
+                    st.shared.cancel.store(true, Ordering::SeqCst);
+                    st.shared.stop.store(true, Ordering::SeqCst);
+                    st.shared.saving.store(true, Ordering::SeqCst);
                 } else if st.pause_rect.contains(p) && !st.shared.stop.load(Ordering::SeqCst) {
                     let p_now = st.shared.paused.load(Ordering::SeqCst);
                     st.shared.paused.store(!p_now, Ordering::SeqCst);
@@ -1154,6 +1226,11 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_APP_REC_DONE => {
+            if let Some(st) = ctl_state(hwnd) {
+                if st.shared.cancel.load(Ordering::SeqCst) {
+                    crate::toast::show("Recording canceled", "No file was saved.", crate::toast::ToastKind::Info);
+                }
+            }
             let _ = KillTimer(hwnd, TIMER_RECORDER);
             let _ = DestroyWindow(hwnd);
             LRESULT(0)

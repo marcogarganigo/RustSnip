@@ -190,10 +190,10 @@ impl<'a, 'b> Ctx<'a, 'b> {
         }
     }
 
-    /// Squared switch: 34x18 track with a 12 px knob, 5 px radius.
+    /// Squared switch: 34x18 track with a 12 px knob, 4 px radius.
     fn draw_switch(&mut self, track: Rect, on: bool, hover: bool, enabled: bool) {
         let s = self.s;
-        let r = 5.0 * s;
+        let r = 4.0 * s;
         let pad = 3.0 * s;
         let knob = (track.h - pad * 2.0).max(1.0);
         let bg = if !enabled {
@@ -256,10 +256,12 @@ impl<'a, 'b> Ctx<'a, 'b> {
             };
         }
         let radius = R_MD * s;
-        let fill = if !enabled { Color { a: 0.45, ..bg } } else { bg };
+        // Disabled buttons turn neutral (input background + hairline) instead of a faded accent.
+        let fill = if enabled { bg } else { self.theme.bg_alt };
+        let stroke = if enabled { border } else { self.theme.border };
         self.c.fill_round(rect, radius, fill);
-        if border.a > 0.0 {
-            self.c.stroke_round(rect.inset(0.5), (radius - 0.5).max(1.0), if enabled { border } else { self.theme.border }, 1.0);
+        if stroke.a > 0.0 {
+            self.c.stroke_round(rect.inset(0.5), (radius - 0.5).max(1.0), stroke, 1.0);
         }
         let fg = if !enabled { self.theme.text_disabled } else { fg };
         self.c.center_text(label, rect, T_BTN * s, W_SEMIBOLD, fg);
@@ -459,18 +461,16 @@ impl<'a, 'b> Ctx<'a, 'b> {
             let active = i == selected;
             let hover = self.hover(r);
             let rad = R_MD * s;
+            // Calm selector: the active option is a raised neutral chip, not a colour block.
             if active {
-                self.c.fill_round(r, rad, self.theme.accent);
+                self.c.fill_round(r, rad, self.theme.surface);
+                if !self.theme.dark {
+                    self.c.stroke_round(r.inset(0.5), (rad - 0.5).max(1.0), self.theme.border_strong, 1.0);
+                }
             } else if hover {
                 self.c.fill_round(r, rad, self.theme.surface_hover);
             }
-            let tc = if active {
-                self.theme.on_accent
-            } else if hover {
-                self.theme.text
-            } else {
-                self.theme.text_secondary
-            };
+            let tc = if active || hover { self.theme.text } else { self.theme.text_secondary };
             self.c.center_text(label, r, (T_BTN - 0.5) * s, if active { W_SEMIBOLD } else { W_MEDIUM }, tc);
             if self.clicked(r) && !active {
                 result = Some(i);
@@ -483,28 +483,28 @@ impl<'a, 'b> Ctx<'a, 'b> {
     pub fn tab(&mut self, rect: Rect, icon: Icon, label: &str, active: bool) -> bool {
         let s = self.s;
         let hover = self.hover(rect);
+        // Active row: raised neutral chip with an orange icon. No coloured fill.
         if active {
-            self.c.fill_round(rect, R_MD * s, self.theme.accent_soft);
-            // Small orange marker on the left edge: the active section is clear at a glance.
-            self.c.fill_round(Rect::new(rect.x, rect.y + 8.0 * s, 3.0 * s, rect.h - 16.0 * s), 1.5 * s, self.theme.accent);
+            self.c.fill_round(rect, R_MD * s, self.theme.surface);
         } else if hover {
             self.c.fill_round(rect, R_MD * s, self.theme.surface_hover);
         }
-        let fg = if active {
+        let ic = if active {
             self.theme.accent
         } else if hover {
             self.theme.text
         } else {
             self.theme.text_secondary
         };
+        let tc = if active || hover { self.theme.text } else { self.theme.text_secondary };
         let isz = 16.0 * s;
-        draw_icon(self.c, icon, Rect::new(rect.x + 14.0 * s, rect.y + (rect.h - isz) * 0.5, isz, isz), fg, 1.0);
+        draw_icon(self.c, icon, Rect::new(rect.x + 12.0 * s, rect.y + (rect.h - isz) * 0.5, isz, isz), ic, 1.0);
         self.c.text(
             label,
-            Rect::new(rect.x + 40.0 * s, rect.y, rect.w - 48.0 * s, rect.h),
+            Rect::new(rect.x + 38.0 * s, rect.y, rect.w - 46.0 * s, rect.h),
             T_BODY * s,
             if active { W_SEMIBOLD } else { W_MEDIUM },
-            if active { self.theme.text } else { fg },
+            tc,
             TAlign::Left,
             TVAlign::Middle,
             false,

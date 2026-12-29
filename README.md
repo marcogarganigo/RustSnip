@@ -30,7 +30,7 @@ RustSnip is a ShareX-style capture tool built directly on Win32, Direct2D, Direc
   </tr>
   <tr>
     <td align="center"><img src="docs/screenshots/fullscreen.png" alt="RustSnip fullscreen capture with the toolbar docked at the top of the screen" width="440"><br><sub><b>Fullscreen capture</b> — the toolbar stays at the top, above every window</sub></td>
-    <td align="center"><img src="docs/screenshots/shortcuts.png" alt="RustSnip Shortcuts settings page with the Print Screen switch" width="440"><br><sub><b>Shortcuts</b> — make RustSnip the Print Screen tool and edit every hotkey</sub></td>
+    <td align="center"><img src="docs/screenshots/shortcuts.png" alt="RustSnip Shortcuts settings page with the Print Screen switch" width="440"><br><sub><b>Shortcuts</b> — make RustSnip the Print Screen and Win+Shift+S tool and edit every hotkey</sub></td>
   </tr>
   <tr>
     <td align="center"><img src="docs/screenshots/settings.png" alt="RustSnip Capture settings page" width="440"><br><sub><b>Capture settings</b> — format, folder, file name and overlay options</sub></td>
@@ -101,13 +101,14 @@ Settings has six pages, all with the same layout:
 Changes stay in a draft until you press **Save**; the footer marks unsaved pages. The theme switch saves at once.
 
 ### Make RustSnip the Windows screenshot tool
-**Settings → Shortcuts → Use RustSnip for Print Screen** switches the Print Screen key from the Windows tool to RustSnip:
+**Settings → Shortcuts → Use RustSnip for Print Screen** switches the Print Screen key and `Win + Shift + S` from the Windows tool to RustSnip:
 
 - It sets `HKCU\Control Panel\Keyboard\PrintScreenKeyForSnippingEnabled` to `0`, so Windows no longer opens its own screenshot tool on Print Screen.
 - It adds RustSnip to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, so the hotkeys work right after sign-in.
 - It sets the Region capture hotkey to `Print Screen`.
+- While RustSnip runs, its keyboard hook takes over `Win + Shift + S` and starts a Region capture. Windows reserves that combination, so a low-level keyboard hook is the only way to claim it: the shortcut works while RustSnip is running (the startup entry keeps it running after sign-in). `Win + S` and every other `Win` shortcut stay untouched.
 
-Turning the switch off restores the Windows value (`1`) and removes the startup entry. `Win + Shift + S` stays with Windows; Windows does not allow apps to take it over. The saved setting is re-applied at every start, so the two stay in sync.
+Turning the switch off restores the Windows value (`1`), removes the startup entry and lets `Win + Shift + S` reach Windows again. The saved setting is re-applied at every start, so the two stay in sync.
 
 ## Hotkeys
 

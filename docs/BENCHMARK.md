@@ -4,7 +4,7 @@ Measured on the same PC, in the same session, with the same probe script.
 
 - **Machine:** Windows 10 (build 19045), 16 logical CPUs, 1920 × 1080 desktop
 - **Date:** 2026-12-29
-- **RustSnip:** release build (`cargo build --release`), single `rustsnip.exe`, 6,918,144 bytes (6.60 MiB)
+- **RustSnip:** release build (`cargo build --release`), single `rustsnip.exe`, 6,926,848 bytes (6.61 MiB)
 - **Windows Snipping Tool:** `C:\Windows\System32\SnippingTool.exe`, version 10.0.19041.4522, 3,371,520 bytes (3.22 MiB)
 - **Windows Snip & Sketch:** `ms-screenclip:` protocol → `ScreenClippingHost.exe` (package `Microsoft.ScreenSketch` 10.2008.3001.0, 3,851,942 bytes, 181 files)
 
@@ -12,7 +12,7 @@ Measured on the same PC, in the same session, with the same probe script.
 
 | App | Size | Notes |
 | --- | ---: | --- |
-| RustSnip | 6.60 MiB | One file. No installer, no runtime, no shared framework needed. |
+| RustSnip | 6.61 MiB | One file. No installer, no runtime, no shared framework needed. |
 | Snipping Tool | 3.22 MiB | The exe is small because it uses the .NET Framework and WPF that ship with Windows. |
 | Snip & Sketch | 3.67 MiB | MSIX package (181 files) on top of the UWP/WinRT stack. |
 

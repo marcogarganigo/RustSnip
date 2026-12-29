@@ -209,30 +209,30 @@ unsafe extern "system" fn toast_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
 }
 
 fn paint_toast(c: &mut Canvas, theme: &Theme, s: f32, title: &str, body: &str, kind: ToastKind) {
-    let (w, h) = c.size();
-    let full = Rect::new(0.0, 0.0, w, h);
-    // Squared dark card in the logo tile colours, inset 1 px for a hairline rim.
+    let (_w, h) = c.size();
+    let full = Rect::new(0.0, 0.0, _w, h);
+    // Clean dark card: one surface tone, a hairline rim and a thin status mark.
     let card = full.inset(1.0 * s);
     let rad = R_LG * s;
-    c.fill_round(card, rad, Color::hex(0x121216, 0.985));
+    c.fill_round(card, rad, Color::hex(0x1C1C21, 0.98));
     c.stroke_round(card.inset(0.5), (rad - 0.5).max(1.0), Color::new(1.0, 1.0, 1.0, 0.10), 1.0);
     let (icon, mark) = match kind {
-        ToastKind::Info => (Icon::Info, theme.accent),
+        ToastKind::Info => (Icon::Info, Color::hex(0x9C9CA7, 1.0)),
         ToastKind::Success => (Icon::Check, theme.accent),
         ToastKind::Warning => (Icon::Warning, Color::hex(0xF0A63C, 1.0)),
         ToastKind::Error => (Icon::Warning, Color::hex(0xF87171, 1.0)),
     };
     // Thin status mark on the left edge.
-    c.fill_round(Rect::new(card.x, card.y + 12.0 * s, 3.0 * s, card.h - 24.0 * s), 1.5 * s, mark);
+    c.fill_round(Rect::new(card.x, card.y + 13.0 * s, 3.0 * s, card.h - 26.0 * s), 1.5 * s, mark);
     // Single 16 px icon aligned with the title line.
     let isz = 16.0 * s;
-    draw_icon(c, icon, Rect::new(card.x + 17.0 * s, card.y + 11.0 * s, isz, isz), mark, 1.0);
-    let tx = card.x + 41.0 * s;
+    draw_icon(c, icon, Rect::new(card.x + 16.0 * s, card.y + 11.0 * s, isz, isz), mark, 1.0);
+    let tx = card.x + 40.0 * s;
     let tw = (card.right() - tx - 12.0 * s).max(40.0 * s);
     let t_s = ellipsize(c, title, 12.5 * s, W_SEMIBOLD, tw);
-    c.text(&t_s, Rect::new(tx, card.y + 9.0 * s, tw, 18.0 * s), 12.5 * s, W_SEMIBOLD, Color::hex(0xF4F4F5, 1.0), TAlign::Left, TVAlign::Middle, false);
+    c.text(&t_s, Rect::new(tx, card.y + 9.0 * s, tw, 18.0 * s), 12.5 * s, W_SEMIBOLD, Color::hex(0xF2F2F4, 1.0), TAlign::Left, TVAlign::Middle, false);
     if !body.is_empty() {
         let b_s = ellipsize(c, body, 11.5 * s, W_REGULAR, tw);
-        c.text(&b_s, Rect::new(tx, card.y + 28.0 * s, tw, 17.0 * s), 11.5 * s, W_MEDIUM, Color::hex(0xA1A1AA, 1.0), TAlign::Left, TVAlign::Middle, false);
+        c.text(&b_s, Rect::new(tx, card.y + 28.0 * s, tw, 17.0 * s), 11.5 * s, W_MEDIUM, Color::hex(0x9C9CA7, 1.0), TAlign::Left, TVAlign::Middle, false);
     }
 }

@@ -17,6 +17,7 @@ use crate::theme::Theme;
 use crate::util::{Color, Point, Rect};
 use crate::widgets::{ButtonKind, Ctx, IconButtonKind, UiInput, H_CTL, R_LG, R_MD, R_SM, T_TINY, T_TITLE};
 use std::path::Path;
+use std::time::Instant;
 use windows::core::PCWSTR;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::*;
@@ -133,6 +134,13 @@ struct SettingsState {
     error: Option<String>,
     /// RustSnip logo shown on the About page (decoded once from the embedded 256 px asset).
     logo: image::RgbaImage,
+    /// True when DWM rounds the window corners (Windows 11); false = square frame.
+    rounded: bool,
+    /// Last restored window rect (x, y, w, h): target of the restore animation.
+    normal_rect: Option<(i32, i32, i32, i32)>,
+    zoom_anim: Option<ZoomAnim>,
+    /// True while a zoom animation (including the in-place un-maximise step) runs.
+    zoom_busy: bool,
 }
 
 pub fn register(icon: HICON) {
@@ -161,10 +169,10 @@ fn win_size(s: f32) -> (i32, i32) {
 // ---- custom title bar -------------------------------------------------------
 
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
-const TITLEBAR_H: f32 = 40.0;
+const TITLEBAR_H: f32 = 42.0;
 const WINBTN_W: f32 = 40.0;
 const WINBTN_H: f32 = 28.0;
-const WINBTN_TOP: f32 = 6.0;
+const WINBTN_TOP: f32 = 7.0;
 const WINBTN_RIGHT: f32 = 6.0;
 /// Corner radius of the restored window, in logical pixels (squared brand look).
 const WIN_RADIUS: f32 = 6.0;
@@ -213,29 +221,172 @@ fn frame_padding(hwnd: HWND) -> i32 {
     }
 }
 
-/// Windows 11 rounded corners + dark DWM hints. Silently ignored on Windows 10.
-fn apply_custom_frame(hwnd: HWND, dark: bool) {
+/// DWM dark hint + rounded corners on Windows 11. Returns true when the system
+/// honours the rounded-corner preference (Windows 11); false on Windows 10,
+/// where the window keeps a crisp square frame with a 1 px drawn border.
+fn apply_custom_frame(hwnd: HWND, dark: bool) -> bool {
     unsafe {
         let pref: u32 = 2; // DWMWCP_ROUND
-        let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(33), &pref as *const u32 as *const std::ffi::c_void, 4);
+        let rounded = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(33), &pref as *const u32 as *const std::ffi::c_void, 4).is_ok();
         let v = windows::Win32::Foundation::BOOL(dark as i32);
         let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(20), &v as *const _ as *const std::ffi::c_void, 4);
+        rounded
     }
 }
 
-/// Rounded window corners on Windows 10 via a window region (Windows 11 uses
-/// the DWM attribute above). A maximised window gets no region so its corners
-/// stay square and the work area is filled edge to edge.
-unsafe fn apply_window_shape(hwnd: HWND) {
-    if IsZoomed(hwnd).as_bool() {
-        let _ = SetWindowRgn(hwnd, None::<&HRGN>, true);
-        return;
+/// Duration of the custom maximise/restore animation, in milliseconds.
+const ZOOM_MS: f32 = 170.0;
+const TIMER_ZOOM: usize = 0x5201;
+
+struct ZoomAnim {
+    from: (i32, i32, i32, i32),
+    to: (i32, i32, i32, i32),
+    to_max: bool,
+    start: Instant,
+}
+
+fn window_rect(hwnd: HWND) -> (i32, i32, i32, i32) {
+    unsafe {
+        let mut r = windows::Win32::Foundation::RECT::default();
+        let _ = GetWindowRect(hwnd, &mut r);
+        (r.left, r.top, r.right - r.left, r.bottom - r.top)
     }
-    let (cw, ch) = client_size(hwnd);
-    if cw > 0 && ch > 0 {
-        let s = scale_for_window(hwnd).clamp(1.0, 4.0);
-        let r = (WIN_RADIUS * s).round() as i32;
-        round_window_region(hwnd, cw, ch, r);
+}
+
+/// Monitor work area of the window, in screen coordinates.
+fn work_area_screen(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
+    unsafe {
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            let w = &mi.rcWork;
+            Some((w.left, w.top, w.right - w.left, w.bottom - w.top))
+        } else {
+            None
+        }
+    }
+}
+
+/// Remember the restored rect after a user move/resize, unless an animation or
+/// the maximised/minimised state is in control of the window.
+fn remember_normal_rect(hwnd: HWND) {
+    unsafe {
+        if let Some(st) = state(hwnd) {
+            if st.zoom_anim.is_none() && !st.zoom_busy && !IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+                let r = window_rect(hwnd);
+                if r.2 > 0 && r.3 > 0 {
+                    st.normal_rect = Some(r);
+                }
+            }
+        }
+    }
+}
+
+/// Maximise or restore with a smooth custom glide instead of the native DWM
+/// zoom, which squeezes the final-size content into the old rectangle and looks
+/// laggy. One ease-out cubic curve, driven by a 10 ms timer.
+fn start_zoom(hwnd: HWND, to_max: bool) {
+    unsafe {
+        let Some(st) = state(hwnd) else { return };
+        if IsZoomed(hwnd).as_bool() == to_max || IsIconic(hwnd).as_bool() || st.zoom_busy {
+            return;
+        }
+        let animate = system_animations_enabled() && std::env::var_os("RUSTSNIP_SNAPSHOT_DIR").is_none();
+        let Some(wa) = work_area_screen(hwnd) else {
+            let _ = ShowWindow(hwnd, if to_max { SW_MAXIMIZE } else { SW_RESTORE });
+            return;
+        };
+        let cur = window_rect(hwnd);
+        if !animate || cur.2 <= 0 || cur.3 <= 0 {
+            let _ = ShowWindow(hwnd, if to_max { SW_MAXIMIZE } else { SW_RESTORE });
+            let _ = InvalidateRect(hwnd, None, false);
+            return;
+        }
+        let target = if to_max { wa } else { st.normal_rect.unwrap_or(cur) };
+        if cur == target {
+            let _ = ShowWindow(hwnd, if to_max { SW_MAXIMIZE } else { SW_RESTORE });
+            return;
+        }
+        st.zoom_busy = true;
+        let from = if to_max {
+            st.normal_rect = Some(cur);
+            cur
+        } else {
+            // Leave the maximised state in place, at the work-area rect, with no
+            // native zoom: point the restore rect at the work area and restore
+            // there. The glide then starts from that rect and ends in the saved one.
+            let mut wp = WINDOWPLACEMENT {
+                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                flags: WINDOWPLACEMENT_FLAGS(0),
+                showCmd: 0,
+                ptMinPosition: Default::default(),
+                ptMaxPosition: Default::default(),
+                rcNormalPosition: Default::default(),
+            };
+            if GetWindowPlacement(hwnd, &mut wp).is_ok() {
+                // rcNormalPosition uses workspace coordinates (relative to the primary work area).
+                let mut work = windows::Win32::Foundation::RECT::default();
+                let _ = SystemParametersInfoW(
+                    SPI_GETWORKAREA,
+                    0,
+                    Some(&mut work as *mut _ as *mut std::ffi::c_void),
+                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                );
+                wp.showCmd = SW_SHOWNORMAL.0 as u32;
+                wp.flags = WINDOWPLACEMENT_FLAGS(0);
+                wp.rcNormalPosition = windows::Win32::Foundation::RECT {
+                    left: wa.0 - work.left,
+                    top: wa.1 - work.top,
+                    right: wa.0 - work.left + wa.2,
+                    bottom: wa.1 - work.top + wa.3,
+                };
+                let _ = SetWindowPlacement(hwnd, &wp);
+            } else {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            window_rect(hwnd)
+        };
+        st.zoom_anim = Some(ZoomAnim { from, to: target, to_max, start: Instant::now() });
+        let _ = SetTimer(hwnd, TIMER_ZOOM, 10, None);
+        step_zoom(hwnd);
+    }
+}
+
+/// One frame of the maximise/restore glide. Time based (not frame based) so the
+/// duration is the same on fast and slow machines.
+fn step_zoom(hwnd: HWND) {
+    unsafe {
+        let Some(st) = state(hwnd) else { return };
+        let Some(anim) = st.zoom_anim.take() else { return };
+        let t = (anim.start.elapsed().as_secs_f32() * 1000.0 / ZOOM_MS).clamp(0.0, 1.0);
+        let (fx, fy, fw, fh) = anim.from;
+        let (tx, ty, tw, th) = anim.to;
+        if t >= 1.0 {
+            let _ = KillTimer(hwnd, TIMER_ZOOM);
+            st.zoom_busy = false;
+            if anim.to_max {
+                // Finish in the maximised state; the window is already at the
+                // work-area rect, so the native step has zero visible travel.
+                let _ = ShowWindow(hwnd, SW_MAXIMIZE);
+            } else {
+                let _ = SetWindowPos(hwnd, None, tx, ty, tw, th, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            st.normal_rect = Some(if anim.to_max { anim.from } else { (tx, ty, tw, th) });
+            let _ = InvalidateRect(hwnd, None, false);
+            return;
+        }
+        // Ease-out cubic: quick start, soft landing.
+        let e = 1.0 - (1.0 - t).powi(3);
+        let x = (fx as f32 + (tx - fx) as f32 * e).round() as i32;
+        let y = (fy as f32 + (ty - fy) as f32 * e).round() as i32;
+        let w = (fw as f32 + (tw - fw) as f32 * e).round() as i32;
+        let h = (fh as f32 + (th - fh) as f32 * e).round() as i32;
+        st.zoom_anim = Some(anim);
+        let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        let _ = InvalidateRect(hwnd, None, false);
     }
 }
 
@@ -258,13 +409,11 @@ fn system_animations_enabled() -> bool {
     }
 }
 
-/// Show the main window with a short fade-in. When the system animations are
-/// disabled (accessibility setting) or the fade fails, show it immediately.
-fn show_main_window(hwnd: HWND, animate: bool) {
+/// Show the main window at once. A layered fade (AnimateWindow) made Windows
+/// rebuild the Direct2D swap chain on the first repaint afterwards (~200 ms
+/// freeze on the first hover or maximise), so the window opens directly.
+fn show_main_window(hwnd: HWND) {
     unsafe {
-        if animate && system_animations_enabled() && AnimateWindow(hwnd, 170, AW_BLEND | AW_ACTIVATE).is_ok() {
-            return;
-        }
         let _ = ShowWindow(hwnd, SW_SHOW);
     }
 }
@@ -325,6 +474,10 @@ pub fn open_settings_tab(tab: Tab) {
             status: String::new(),
             error: None,
             logo,
+            rounded: false,
+            normal_rect: Some((r.x, r.y, w, h)),
+            zoom_anim: None,
+            zoom_busy: false,
         });
         let raw = Box::into_raw(st);
         let title_w = crate::util::wide("RustSnip");
@@ -359,13 +512,12 @@ pub fn open_settings_tab(tab: Tab) {
             s_ref.hwnd = hwnd;
             s_ref.surface.set_hwnd(hwnd);
             s_ref.s = scale_for_window(hwnd).clamp(1.0, 4.0);
-            apply_custom_frame(hwnd, s_ref.theme.dark);
-            apply_window_shape(hwnd);
+            s_ref.rounded = apply_custom_frame(hwnd, s_ref.theme.dark);
             if s_ref.tab == Tab::History {
                 s_ref.hist.reload();
             }
         }
-        show_main_window(hwnd, std::env::var_os("RUSTSNIP_SNAPSHOT_DIR").is_none());
+        show_main_window(hwnd);
         force_foreground(hwnd.0 as isize);
         let _ = SetFocus(hwnd);
     }
@@ -811,7 +963,8 @@ impl SettingsState {
         let theme_changed = old.theme != self.draft.theme;
         let hotkeys_changed = old.hotkeys != self.draft.hotkeys
             || old.workflows != self.draft.workflows
-            || old.quick_tasks != self.draft.quick_tasks;
+            || old.quick_tasks != self.draft.quick_tasks
+            || old.default_screenshot_tool != self.draft.default_screenshot_tool;
         // System-level integration: Windows Print Screen switch + start with Windows.
         let mut sys_error: Option<String> = None;
         if old.default_screenshot_tool != self.draft.default_screenshot_tool || self.draft.default_screenshot_tool {
@@ -833,14 +986,14 @@ impl SettingsState {
                 app::apply_config_change(theme_changed, hotkeys_changed);
                 self.orig = self.draft.clone();
                 self.theme = app::theme();
-                apply_custom_frame(self.hwnd, self.theme.dark);
+                self.rounded = apply_custom_frame(self.hwnd, self.theme.dark);
                 if let Some(e) = sys_error {
                     self.status = "Saved".into();
                     self.error = Some(e.clone());
                     crate::toast::show("Saved with a warning", &e, crate::toast::ToastKind::Warning);
                 } else {
                     self.status = if self.draft.default_screenshot_tool {
-                        "Saved · Print Screen now opens RustSnip".into()
+                        "Saved · RustSnip now handles Print Screen".into()
                     } else {
                         "Saved".into()
                     };
@@ -871,7 +1024,7 @@ impl SettingsState {
         let _ = app::save_config_file(&saved, &self.paths);
         app::apply_config_change(true, false);
         self.theme = app::theme();
-        apply_custom_frame(self.hwnd, self.theme.dark);
+        self.rounded = apply_custom_frame(self.hwnd, self.theme.dark);
     }
 
     // ---- shared widgets ---------------------------------------------------
@@ -1027,7 +1180,10 @@ impl SettingsState {
             let r = Rect::new(toggle_r.x + 2.0 * s + i as f32 * half_w, toggle_r.y + 2.0 * s, half_w, bar_h - 4.0 * s);
             let active = (i == 1) == self.hist_view_list;
             if active {
-                ui.c.fill_round(r, R_MD * s, th.accent);
+                ui.c.fill_round(r, R_MD * s, th.surface);
+                if !th.dark {
+                    ui.c.stroke_round(r.inset(0.5), (R_MD - 0.5) * s, th.border_strong, 1.0);
+                }
             } else if ui.hover(r) {
                 ui.c.fill_round(r, R_MD * s, th.surface_hover);
             }
@@ -1036,7 +1192,7 @@ impl SettingsState {
                 ui.c,
                 icon,
                 Rect::new(r.center().x - isz * 0.5, r.center().y - isz * 0.5, isz, isz),
-                if active { th.on_accent } else { th.text_secondary },
+                if active { th.accent } else { th.text_secondary },
                 1.0,
             );
             if ui.clicked(r) && !active {
@@ -1048,7 +1204,7 @@ impl SettingsState {
         if ui.icon_button(refresh_r, Icon::Redo, "Refresh", false, true, IconButtonKind::Standard) {
             self.hist.reload();
         }
-        if ui.button_icon(open_r, Icon::Folder, "Open folder", ButtonKind::Secondary, true) {
+        if ui.button(open_r, "Open folder", ButtonKind::Secondary, true) {
             self.hist.act_open_folder();
         }
 
@@ -1215,7 +1371,7 @@ impl SettingsState {
             let selected = self.hist.selected == Some(rec.id);
             let hover = hit.contains(ui.input.mouse) && ui.input.scroll_drag.is_none();
             if selected {
-                ui.c.fill_round(outer, R_LG * s, th.accent_soft);
+                ui.c.fill_round(outer, R_LG * s, th.surface);
             } else if hover {
                 ui.c.fill_round(outer, R_LG * s, hover_wash);
             }
@@ -1278,7 +1434,7 @@ impl SettingsState {
             let selected = self.hist.selected == Some(rec.id);
             let hover = clipped.contains(ui.input.mouse) && ui.input.scroll_drag.is_none();
             if selected {
-                ui.c.fill_round(row, R_MD * s, th.accent_soft);
+                ui.c.fill_round(row, R_MD * s, th.surface);
             } else if hover {
                 ui.c.fill_round(row, R_MD * s, hover_wash);
             }
@@ -1510,11 +1666,11 @@ impl SettingsState {
         let tx = card.x + 16.0 * s;
         let tw = (card.w - 32.0 * s - 60.0 * s).max(200.0 * s);
         ui.c.text("Use RustSnip for Print Screen", Rect::new(tx, card.y + 11.0 * s, tw, 22.0 * s), 14.0 * s, W_SEMIBOLD, th.text, TAlign::Left, TVAlign::Middle, false);
-        let desc = "Windows opens its own screenshot tool on Print Screen. Turn this on and RustSnip takes that key: Print Screen starts a region capture, and RustSnip starts with Windows. Win+Shift+S still belongs to Windows.";
+        let desc = "Windows opens its own screenshot tool on Print Screen and Win+Shift+S. Turn this on and RustSnip takes both keys: each one starts a region capture, and RustSnip starts with Windows.";
         ui.c.paragraph(desc, Rect::new(tx, card.y + 34.0 * s, tw, 50.0 * s), 12.0 * s, th.text_secondary, 1.4);
         let on = self.draft.default_screenshot_tool;
         let (state_txt, state_col) = if on {
-            ("On · Print Screen opens RustSnip.", th.accent)
+            ("On · Print Screen and Win+Shift+S open RustSnip.", th.accent)
         } else if print_screen_opens_windows_tool() {
             ("Off · Windows keeps Print Screen.", th.text_secondary)
         } else {
@@ -1525,7 +1681,7 @@ impl SettingsState {
         if ui.toggle(tg, on) {
             self.draft.default_screenshot_tool = !on;
         }
-        ui.set_tooltip(Rect::new(card.right() - 60.0 * s, card.y + 4.0 * s, 52.0 * s, 44.0 * s), "Take over the Print Screen key");
+        ui.set_tooltip(Rect::new(card.right() - 60.0 * s, card.y + 4.0 * s, 52.0 * s, 44.0 * s), "Take over Print Screen and Win+Shift+S");
         y += 114.0 * s + 16.0 * s;
 
         // ---- Hotkeys ----
@@ -1653,12 +1809,13 @@ impl SettingsState {
             let active = i == sel;
             let hover = ui.hover(r);
             if active {
-                ui.c.fill_round(r, 4.0 * s, th.accent_soft);
+                ui.c.fill_round(r, 4.0 * s, th.surface);
+                ui.c.fill_round(Rect::new(r.x, r.y + 9.0 * s, 3.0 * s, r.h - 18.0 * s), 1.5 * s, th.accent);
             } else if hover {
                 let wash = self.row_wash(ui);
                 ui.c.fill_round(r, 4.0 * s, wash);
             }
-            let fg = if active { th.accent } else { th.text };
+            let fg = th.text;
             ui.c.text(
                 &crate::util::truncate_chars(&name, 24),
                 Rect::new(r.x + 10.0 * s, r.y + 2.0 * s, r.w - 20.0 * s, 19.0 * s),
@@ -1830,7 +1987,7 @@ impl SettingsState {
 
         let is_default = self.draft.default_upload == dest.id;
         if is_default {
-            ui.badge(Rect::new(ex, ey + 4.0 * s, 150.0 * s, 24.0 * s), "Default destination", th.accent_soft, th.accent);
+            ui.badge(Rect::new(ex, ey + 4.0 * s, 150.0 * s, 24.0 * s), "Default destination", th.surface, th.accent);
         } else if ui.button(Rect::new(ex, ey, 160.0 * s, 32.0 * s), "Make default", ButtonKind::Secondary, dest.enabled) {
             self.commit_focus();
             self.commit_http_headers();
@@ -1867,12 +2024,13 @@ impl SettingsState {
             let r = Rect::new(x - 8.0 * s, ly, list_w + 8.0 * s, 46.0 * s);
             let active = i == sel && !self.draft.workflows.is_empty();
             if active {
-                ui.c.fill_round(r, 4.0 * s, th.accent_soft);
+                ui.c.fill_round(r, 4.0 * s, th.surface);
+                ui.c.fill_round(Rect::new(r.x, r.y + 10.0 * s, 3.0 * s, r.h - 20.0 * s), 1.5 * s, th.accent);
             } else if ui.hover(r) {
                 let wash = self.row_wash(ui);
                 ui.c.fill_round(r, 4.0 * s, wash);
             }
-            let fg = if active { th.accent } else { th.text };
+            let fg = th.text;
             ui.c.text(
                 &crate::util::truncate_chars(&name, 24),
                 Rect::new(r.x + 10.0 * s, r.y + 3.0 * s, r.w - 20.0 * s, 19.0 * s),
@@ -2062,7 +2220,7 @@ impl SettingsState {
         ui.c.text("RustSnip", Rect::new(tx, y + 4.0 * s, 90.0 * s, 24.0 * s), 18.0 * s, W_SEMIBOLD, th.text, TAlign::Left, TVAlign::Middle, false);
         let ver = format!("v{}", env!("CARGO_PKG_VERSION"));
         let (ver_w, _) = ui.c.measure_text(&ver, T_TINY * s, W_SEMIBOLD);
-        ui.badge(Rect::new(tx + 92.0 * s, y + 8.0 * s, ver_w + 16.0 * s, 18.0 * s), &ver, th.accent_soft, th.accent);
+        ui.badge(Rect::new(tx + 92.0 * s, y + 8.0 * s, ver_w + 16.0 * s, 18.0 * s), &ver, th.surface, th.text_secondary);
         let tag = ellipsize(ui.c, "Fast, native screen capture for Windows. Rust, Win32, Direct2D, SQLite.", 12.0 * s, W_REGULAR, tw);
         ui.c.text(&tag, Rect::new(tx, y + 30.0 * s, tw, 17.0 * s), 12.0 * s, W_REGULAR, th.text_secondary, TAlign::Left, TVAlign::Middle, false);
         ui.c.text("MIT License · © 2026 Marco Garganigo", Rect::new(tx, y + 47.0 * s, tw, 15.0 * s), 11.5 * s, W_REGULAR, th.text_secondary, TAlign::Left, TVAlign::Middle, false);
@@ -2104,7 +2262,7 @@ impl SettingsState {
             y += 24.0 * s;
         }
         y += 10.0 * s;
-        if ui.button_icon(Rect::new(x, y, 140.0 * s, H_CTL * s), Icon::Folder, "Config folder", ButtonKind::Secondary, true) {
+        if ui.button_icon(Rect::new(x, y, 140.0 * s, H_CTL * s), Icon::Settings, "Config folder", ButtonKind::Secondary, true) {
             let _ = reveal_in_explorer(&self.paths.config_file);
         }
         if ui.button_icon(Rect::new(x + 148.0 * s, y, 120.0 * s, H_CTL * s), Icon::Folder, "Captures", ButtonKind::Secondary, true) {
@@ -2112,7 +2270,7 @@ impl SettingsState {
             let _ = std::fs::create_dir_all(&dir);
             let _ = shell_open_path(&dir.to_string_lossy());
         }
-        if ui.button_icon(Rect::new(x + 276.0 * s, y, 116.0 * s, H_CTL * s), Icon::Open, "Log file", ButtonKind::Secondary, self.paths.log_file.exists()) {
+        if ui.button_icon(Rect::new(x + 276.0 * s, y, 116.0 * s, H_CTL * s), Icon::Scroll, "Log file", ButtonKind::Secondary, self.paths.log_file.exists()) {
             let _ = shell_open_path(&self.paths.log_file.to_string_lossy());
         }
         let _ = y;
@@ -2338,16 +2496,26 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) {
     {
         let mut ui = Ctx { c, input: &mut input, theme: &theme, s };
 
-        // ---- title bar: logo + name on the left, window buttons on the right ----
         let tb_h = titlebar_h(s);
+        let sb_w = SIDEBAR_W * s;
+        let footer_h = FOOTER_H * s;
+        let zoomed = unsafe { IsZoomed(st.hwnd).as_bool() };
+
+        // ---- window chrome: one calm frame (title bar + sidebar) around the content ----
+        // Title bar and sidebar share the panel tone; a hairline separates them from the page.
+        ui.c.fill_rect(Rect::new(0.0, 0.0, cw, tb_h), theme.bg_alt);
+        ui.c.fill_rect(Rect::new(0.0, tb_h, sb_w, ch - tb_h), theme.bg_alt);
+        ui.c.fill_rect(Rect::new(0.0, tb_h - 1.0, cw, 1.0), theme.border);
+        ui.c.fill_rect(Rect::new(sb_w - 1.0, tb_h, 1.0, ch - tb_h), theme.border);
+
+        // ---- title bar: logo + name on the left, window buttons on the right ----
         const LOGO_KEY: u64 = 0x5253_4E49_504C_4F47; // "RSNIPLOG"
-        let logo_s = 20.0 * s;
+        let logo_s = 18.0 * s;
         let logo_r = Rect::new(14.0 * s, (tb_h - logo_s) * 0.5, logo_s, logo_s);
         if ui.c.ensure_rgba(LOGO_KEY, &st.logo) {
             ui.c.draw_image(LOGO_KEY, logo_r, None, 1.0, true);
         }
-        ui.c.text("RustSnip", Rect::new(logo_r.right() + 9.0 * s, 0.0, 200.0 * s, tb_h), 13.5 * s, W_SEMIBOLD, theme.text, TAlign::Left, TVAlign::Middle, false);
-        let zoomed = unsafe { IsZoomed(st.hwnd).as_bool() };
+        ui.c.text("RustSnip", Rect::new(logo_r.right() + 9.0 * s, 0.0, 200.0 * s, tb_h), 13.0 * s, W_SEMIBOLD, theme.text, TAlign::Left, TVAlign::Middle, false);
         let hover_wash = if theme.dark { Color::new(1.0, 1.0, 1.0, 0.08) } else { Color::new(0.0, 0.0, 0.0, 0.06) };
         let press_wash = if theme.dark { Color::new(1.0, 1.0, 1.0, 0.14) } else { Color::new(0.0, 0.0, 0.0, 0.10) };
         let mut win_action: Option<WinBtn> = None;
@@ -2412,7 +2580,7 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) {
                         let _ = ShowWindow(st.hwnd, SW_MINIMIZE);
                     }
                     WinBtn::Max => {
-                        let _ = ShowWindow(st.hwnd, if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
+                        start_zoom(st.hwnd, !zoomed);
                     }
                     WinBtn::Close => {
                         st.cancel_capture();
@@ -2423,9 +2591,7 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) {
         }
 
         // ---- sidebar: flat navigation + theme selector ----
-        let sb_w = SIDEBAR_W * s;
-        let footer_h = FOOTER_H * s;
-        let mut ty = tb_h + 10.0 * s;
+        let mut ty = tb_h + 12.0 * s;
         for (t, icon, label) in TABS {
             let r = Rect::new(10.0 * s, ty, sb_w - 20.0 * s, 34.0 * s);
             if ui.tab(r, icon, label, st.tab == t) {
@@ -2441,7 +2607,7 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) {
             ty += 36.0 * s;
         }
         // Theme switch fixed at the bottom of the sidebar; it applies and saves at once.
-        let seg = Rect::new(12.0 * s, ch - footer_h - 52.0 * s, sb_w - 24.0 * s, 28.0 * s);
+        let seg = Rect::new(12.0 * s, ch - 16.0 * s - 28.0 * s, sb_w - 24.0 * s, 28.0 * s);
         ui.c.text("Theme", Rect::new(14.0 * s, seg.y - 22.0 * s, 120.0 * s, 16.0 * s), T_TINY * s, W_SEMIBOLD, theme.text_secondary, TAlign::Left, TVAlign::Middle, false);
         let modes = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
         let shown = if st.draft.theme == ThemeMode::Mocha { 2 } else { modes.iter().position(|m| *m == st.draft.theme).unwrap_or(2) };
@@ -2475,7 +2641,7 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) {
             }
             Tab::Capture => "Screenshots: file, format and overlay.".into(),
             Tab::Video => "MP4 video and GIF defaults.".into(),
-            Tab::Shortcuts => "The Windows Print Screen key and global shortcuts.".into(),
+            Tab::Shortcuts => "The Windows screenshot keys and global shortcuts.".into(),
             Tab::Advanced => "Upload destinations and automation workflows.".into(),
             Tab::About => "Version, support and data folders.".into(),
         };
@@ -2485,7 +2651,7 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) {
         if dirty && st.tab != Tab::History {
             let (dw, _) = ui.c.measure_text("UNSAVED", T_TINY * s, W_SEMIBOLD);
             let bw = dw + 16.0 * s;
-            ui.badge(Rect::new(cx + content_w - bw, hy + 4.0 * s, bw, 18.0 * s), "UNSAVED", theme.accent_soft, theme.accent);
+            ui.badge(Rect::new(cx + content_w - bw, hy + 4.0 * s, bw, 18.0 * s), "UNSAVED", theme.surface, theme.accent);
         }
 
         let page_y = hy + 54.0 * s;
@@ -2522,9 +2688,9 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) {
             }
         }
 
-        // ---- footer: status on the left, actions on the right ----
+        // ---- footer: status on the left, actions on the right (inside the content area) ----
         let fy = ch - footer_h;
-        ui.c.fill_rect(Rect::new(0.0, fy, cw, 1.0), theme.border);
+        ui.c.fill_rect(Rect::new(sb_w, fy, cw - sb_w, 1.0), theme.border);
         let btn_h = 30.0 * s;
         let by = fy + (footer_h - btn_h) * 0.5;
         let save_r = Rect::new(cw - 24.0 * s - 92.0 * s, by, 92.0 * s, btn_h);
@@ -2549,7 +2715,8 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) {
             let txt = ellipsize(ui.c, &status_txt, 12.0 * s, W_REGULAR, avail);
             ui.c.label(&txt, Rect::new(cx, by, avail, btn_h), 12.0 * s, st_col);
         }
-        if ui.button_icon(close_r, Icon::Close, "Close", ButtonKind::Ghost, true) {
+        // Text-only Close: the title bar already carries the X glyph.
+        if ui.button(close_r, "Close", ButtonKind::Ghost, true) {
             unsafe {
                 let _ = PostMessageW(st.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
             }
@@ -2558,6 +2725,16 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) {
             st.apply();
         }
         ui.draw_tooltip();
+        // ---- outer window frame: 1 px hairline; rounded only where DWM rounds the window ----
+        if !zoomed {
+            let full = Rect::new(0.0, 0.0, cw, ch);
+            let col = if theme.dark { Color::new(1.0, 1.0, 1.0, 0.10) } else { Color::new(0.0, 0.0, 0.0, 0.12) };
+            if st.rounded {
+                ui.c.stroke_round(full.inset(0.5), (WIN_RADIUS - 0.5) * s, col, 1.0);
+            } else {
+                ui.c.stroke_rect(full.inset(0.5), col, 1.0);
+            }
+        }
     }
     st.cursor_kind = input.cursor;
     input.finish_frame();
@@ -2679,10 +2856,40 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         WM_SIZE => {
             if let Some(st) = state(hwnd) {
                 st.s = scale_for_window(hwnd).clamp(1.0, 4.0);
-                apply_window_shape(hwnd);
+                if st.zoom_anim.is_none() && !st.zoom_busy {
+                    remember_normal_rect(hwnd);
+                }
                 let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
+        }
+        WM_EXITSIZEMOVE => {
+            remember_normal_rect(hwnd);
+            LRESULT(0)
+        }
+        WM_SYSCOMMAND => {
+            let cmd = (wparam.0 & 0xFFF0) as u32;
+            if cmd == SC_MAXIMIZE {
+                if !IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+                    start_zoom(hwnd, true);
+                    return LRESULT(0);
+                }
+            } else if cmd == SC_RESTORE {
+                if IsZoomed(hwnd).as_bool() {
+                    start_zoom(hwnd, false);
+                    return LRESULT(0);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_TIMER => {
+            if wparam.0 == TIMER_ZOOM {
+                if state(hwnd).map(|st| st.zoom_anim.is_some()).unwrap_or(false) {
+                    step_zoom(hwnd);
+                }
+                return LRESULT(0);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_MOUSEMOVE => {
             if let Some(st) = state(hwnd) {
@@ -2799,7 +3006,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         WM_APP_REFRESH => {
             if let Some(st) = state(hwnd) {
                 st.theme = app::theme();
-                apply_custom_frame(hwnd, st.theme.dark);
+                st.rounded = apply_custom_frame(hwnd, st.theme.dark);
                 let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
@@ -2838,6 +3045,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             LRESULT(0)
         }
         WM_NCDESTROY => {
+            let _ = KillTimer(hwnd, TIMER_ZOOM);
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             if !ptr.is_null() {

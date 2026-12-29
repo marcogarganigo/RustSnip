@@ -481,6 +481,10 @@ pub fn register_all_hotkeys() {
             }
         }
     }
+    // Win+Shift+S belongs to Windows. When RustSnip is the default screenshot
+    // tool, the keyboard hook takes it over and fires the Region capture action.
+    let region_id = map.iter().find(|(_, a)| **a == HotkeyAction::Region).map(|(id, _)| *id);
+    hotkeys::set_win_shift_s(if cfg.default_screenshot_tool { region_id } else { None });
     hotkeys::set_hook_entries(hook_entries);
     *status_lock() = status;
 }
