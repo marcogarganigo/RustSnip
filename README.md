@@ -29,8 +29,12 @@ RustSnip is a ShareX-style capture tool built directly on Win32, Direct2D, Direc
     <td align="center"><img src="docs/screenshots/annotate.png" alt="RustSnip region capture overlay with annotation tools" width="440"><br><sub><b>Capture and annotate</b> — select a region, mark it up, then copy or save</sub></td>
   </tr>
   <tr>
+    <td align="center"><img src="docs/screenshots/fullscreen.png" alt="RustSnip fullscreen capture with the toolbar docked at the top of the screen" width="440"><br><sub><b>Fullscreen capture</b> — the toolbar stays at the top, above every window</sub></td>
+    <td align="center"><img src="docs/screenshots/shortcuts.png" alt="RustSnip Shortcuts settings page with the Print Screen switch" width="440"><br><sub><b>Shortcuts</b> — make RustSnip the Print Screen tool and edit every hotkey</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/settings.png" alt="RustSnip Capture settings page" width="440"><br><sub><b>Capture settings</b> — format, folder, file name and overlay options</sub></td>
     <td align="center"><img src="docs/screenshots/image-tools.png" alt="RustSnip Image tools window" width="440"><br><sub><b>Image tools</b> — resize, rotate, flip, effects and format export</sub></td>
-    <td align="center"><img src="docs/screenshots/settings.png" alt="RustSnip Settings window" width="440"><br><sub><b>Settings</b> — themes, capture defaults, recording, hotkeys and uploads</sub></td>
   </tr>
 </table>
 
@@ -76,13 +80,38 @@ RustSnip is a ShareX-style capture tool built directly on Win32, Direct2D, Direc
 - Workflows chain tasks such as copy, save, upload, copy URL, pin, OCR, QR scan and notifications — each with its own global hotkey
 
 ### Look and feel
-- Four themes: Dark (default), Light, Mocha (Catppuccin palette) and System
-- Custom rounded window frame, flat layout and Lucide icons throughout
-- System tray icon with a quick-action menu; the app runs with a single instance
+- RustSnip orange accent, warm near-black surfaces and squared corners
+- Theme selector in the sidebar: Auto (follows Windows), Light, Dark — applied at once
+- Custom window frame with the RustSnip logo in the title bar, flat layout and Lucide icons throughout
+- One style for every window: settings, history, overlay toolbar, recorder bar and toasts
+- System tray icon with grouped submenus (Capture, Record, Tools, Workflows); the app runs with a single instance
+
+### Simple settings
+Settings has six pages, all with the same layout:
+
+| Page | What it holds |
+| --- | --- |
+| **History** | Captures in a file-manager grid or list, with filters and quick actions |
+| **Capture** | Image format, save folder, file name, save/copy behaviour, notifications and overlay options |
+| **Video** | MP4 frame rate, quality, countdown, audio, hardware encoder, GIF limits |
+| **Shortcuts** | The Print Screen switch, the hotkey list and reset |
+| **Advanced** | Upload destinations and automation workflows |
+| **About** | Version, support link, history limit and data folders |
+
+Changes stay in a draft until you press **Save**; the footer marks unsaved pages. The theme switch saves at once.
+
+### Make RustSnip the Windows screenshot tool
+**Settings → Shortcuts → Use RustSnip for Print Screen** switches the Print Screen key from the Windows tool to RustSnip:
+
+- It sets `HKCU\Control Panel\Keyboard\PrintScreenKeyForSnippingEnabled` to `0`, so Windows no longer opens its own screenshot tool on Print Screen.
+- It adds RustSnip to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, so the hotkeys work right after sign-in.
+- It sets the Region capture hotkey to `Print Screen`.
+
+Turning the switch off restores the Windows value (`1`) and removes the startup entry. `Win + Shift + S` stays with Windows; Windows does not allow apps to take it over. The saved setting is re-applied at every start, so the two stay in sync.
 
 ## Hotkeys
 
-These are the default global hotkeys. Every one of them can be changed in **Settings → Hotkeys**.
+These are the default global hotkeys. Every one of them can be changed in **Settings → Shortcuts**.
 
 | Action | Default hotkey |
 | --- | --- |
@@ -137,7 +166,7 @@ rustsnip.exe --portable
 | Installed | `%LOCALAPPDATA%\RustSnip` (`config.json`, `history.db`, `rustsnip.log`) | `%USERPROFILE%\Pictures\RustSnip` |
 | Portable | `RustSnipData` next to the exe | `RustSnipData\Captures` |
 
-You can change the save folder, the file name pattern (`RustSnip_{yyyy}-{MM}-{dd}_{HH}-{mm}-{ss}` by default) and the image format in **Settings → General**.
+You can change the save folder, the file name pattern (`RustSnip_{yyyy}-{MM}-{dd}_{HH}-{mm}-{ss}` by default) and the image format in **Settings → Capture**.
 
 ### Command-line flags
 
@@ -153,6 +182,20 @@ A second launch forwards its arguments to the running instance. Useful flags:
 | `--workflow <n>` | Run the n-th workflow (0-based) |
 | `--open-folder` | Open the captures folder |
 | `--portable` | Use portable mode |
+
+## Benchmark
+
+How RustSnip compares with the Windows screenshot tools (full method and feature table in [docs/BENCHMARK.md](docs/BENCHMARK.md)):
+
+| Metric | RustSnip | Snipping Tool | Snip & Sketch |
+| --- | ---: | ---: | ---: |
+| Size | 6.60 MiB, one exe | 3.22 MiB (uses .NET/WPF) | 3.67 MiB (MSIX) |
+| First visible window | 36 ms | 196 ms | — |
+| Fullscreen overlay with live capture | 246 ms | — | — |
+| Working set, idle | 10.6 MiB | 27.3 MiB (toolbar) | — |
+| Working set, overlay open (1920 × 1080) | 69.9 MiB | — | 75.0 MiB |
+| Idle CPU | 0.00% | 0.00% | — |
+| Video, GIF, OCR, QR, uploads, workflows | Yes | No | No |
 
 ## Support RustSnip
 
@@ -171,7 +214,6 @@ Bug reports, ideas and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIB
 ## Credits
 
 - Icons: [Lucide](https://lucide.dev) (ISC License)
-- Color palette: [Catppuccin Mocha](https://catppuccin.com) for the optional Mocha theme
 - Built with the Rust crates listed in [Cargo.toml](Cargo.toml), including `windows`, `image`, `rusqlite`, `serde`, `qrcode`, `rqrr`, `ureq` and `chrono`
 
 ## License

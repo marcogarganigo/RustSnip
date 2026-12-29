@@ -327,17 +327,17 @@ fn draw(c: &mut Canvas, st: &mut QrState) {
     let right_x = left_x + left_w + 24.0 * s;
     let right_w = (cw - right_x - 28.0 * s).max(200.0 * s);
     let prev_card = Rect::new(right_x, top, right_w, (ch - top - 28.0 * s).max(320.0 * s));
-    ui.c.fill_round(prev_card, 12.0 * s, theme.surface);
-    ui.c.stroke_round(prev_card.inset(0.5), 11.5 * s, theme.border, 1.0);
+    ui.c.fill_round(prev_card, 6.0 * s, theme.surface);
+    ui.c.stroke_round(prev_card.inset(0.5), 5.5 * s, theme.border, 1.0);
     let inner_pad = 26.0 * s;
     let avail = (prev_card.w - inner_pad * 2.0).min(prev_card.h - inner_pad * 2.0).max(80.0 * s);
     let box_r = Rect::new(prev_card.x + (prev_card.w - avail) * 0.5, prev_card.y + (prev_card.h - avail) * 0.5, avail, avail);
     let has_preview = st.preview.is_some();
     if has_preview {
-        ui.c.fill_round(box_r, 12.0 * s, Color::new(1.0, 1.0, 1.0, 1.0));
+        ui.c.fill_round(box_r, 6.0 * s, Color::new(1.0, 1.0, 1.0, 1.0));
     } else {
-        ui.c.fill_round(box_r, 12.0 * s, theme.input_bg);
-        ui.c.stroke_round(box_r.inset(0.5), 11.5 * s, theme.border, 1.0);
+        ui.c.fill_round(box_r, 6.0 * s, theme.input_bg);
+        ui.c.stroke_round(box_r.inset(0.5), 5.5 * s, theme.border, 1.0);
     }
     if let Some(drop) = st.drop_key.take() {
         if drop != 0 {

@@ -1020,8 +1020,8 @@ fn draw(c: &mut Canvas, st: &mut VtState) {
 
         // ---- Left column: preview surface + flat details ----
         let prev = Rect::new(24.0 * s, 58.0 * s, 392.0 * s, 240.0 * s);
-        ui.c.fill_round(prev, 12.0 * s, theme.surface);
-        ui.c.stroke_round(prev.inset(0.5), 11.5 * s, theme.border, 1.0);
+        ui.c.fill_round(prev, 6.0 * s, theme.surface);
+        ui.c.stroke_round(prev.inset(0.5), 5.5 * s, theme.border, 1.0);
         ui.c.push_clip(prev);
         if let Some(probe) = st.probe.clone() {
             let box_r = Rect::new(prev.x + 1.0, prev.y + 1.0, prev.w - 2.0, prev.h - 2.0);

@@ -588,8 +588,8 @@ fn draw(c: &mut Canvas, st: &mut ImgState) -> bool {
         // Preview: the only surface on the canvas.
         let px = side_x + side_w + 28.0 * s;
         let preview = Rect::new(px, top, (cw - px - 28.0 * s).max(160.0 * s), (footer_y - top - 8.0 * s).max(160.0 * s));
-        ui.c.fill_round(preview, 12.0 * s, theme.surface);
-        ui.c.stroke_round(preview.inset(0.5), 11.5 * s, theme.border, 1.0);
+        ui.c.fill_round(preview, 6.0 * s, theme.surface);
+        ui.c.stroke_round(preview.inset(0.5), 5.5 * s, theme.border, 1.0);
         let view = preview.inset(18.0 * s);
         if let Some(img) = &st.image {
             if img_ready {

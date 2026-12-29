@@ -9,6 +9,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::*;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId};
 use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::HiDpi::*;
@@ -436,6 +437,148 @@ pub fn round_window_region(hwnd: HWND, w: i32, h: i32, radius: i32) {
                 let _ = DeleteObject(HGDIOBJ(rgn.0));
             }
         }
+    }
+}
+
+// ---- Windows integration: default screenshot key + autostart ----------------
+
+const PS_KEY: &str = "Control Panel\\Keyboard";
+const PS_VALUE: &str = "PrintScreenKeyForSnippingEnabled";
+const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_VALUE: &str = "RustSnip";
+
+/// True when Windows opens its own screen-capture tool on the Print Screen key
+/// (the "Use the Print screen key to open screen capture" switch in Windows
+/// Settings). When the value is missing Windows uses its default, which is on.
+pub fn print_screen_opens_windows_tool() -> bool {
+    unsafe {
+        let key = wide(PS_KEY);
+        let val = wide(PS_VALUE);
+        let mut ty = REG_VALUE_TYPE::default();
+        let mut data: u32 = 0;
+        let mut size = 4u32;
+        let st = RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(val.as_ptr()),
+            RRF_RT_REG_DWORD,
+            Some(&mut ty),
+            Some(&mut data as *mut u32 as *mut c_void),
+            Some(&mut size),
+        );
+        if st == ERROR_SUCCESS {
+            return data != 0;
+        }
+        // Older Windows 10 builds store the same switch as a string ("0" / "1").
+        let mut buf = [0u16; 16];
+        let mut size = (buf.len() * 2) as u32;
+        let st = RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(val.as_ptr()),
+            RRF_RT_REG_SZ,
+            Some(&mut ty),
+            Some(buf.as_mut_ptr() as *mut c_void),
+            Some(&mut size),
+        );
+        if st == ERROR_SUCCESS {
+            let n = (size as usize / 2).saturating_sub(1);
+            return String::from_utf16_lossy(&buf[..n]).trim() != "0";
+        }
+        true
+    }
+}
+
+/// Enable or disable the Windows Print Screen capture switch (current user).
+pub fn set_print_screen_opens_windows_tool(enabled: bool) -> Result<(), String> {
+    unsafe {
+        let key = wide(PS_KEY);
+        let mut hkey = HKEY::default();
+        let st = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            0,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        );
+        if st != ERROR_SUCCESS {
+            return Err(format!("Windows registry write failed (error {})", st.0));
+        }
+        let val = wide(PS_VALUE);
+        let data: u32 = u32::from(enabled);
+        let bytes = std::slice::from_raw_parts(&data as *const u32 as *const u8, 4);
+        let res = RegSetValueExW(hkey, PCWSTR(val.as_ptr()), 0, REG_DWORD, Some(bytes));
+        let _ = RegCloseKey(hkey);
+        if res != ERROR_SUCCESS {
+            return Err(format!("Windows registry write failed (error {})", res.0));
+        }
+        Ok(())
+    }
+}
+
+fn current_exe_command() -> String {
+    std::env::current_exe().map(|p| format!("\"{}\"", p.display())).unwrap_or_default()
+}
+
+/// True when RustSnip is registered to start with Windows (current user).
+pub fn autostart_enabled() -> bool {
+    unsafe {
+        let key = wide(RUN_KEY);
+        let val = wide(RUN_VALUE);
+        let st = RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(val.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            None,
+        );
+        st == ERROR_SUCCESS
+    }
+}
+
+/// Add or remove the per-user "start with Windows" entry for RustSnip.
+pub fn set_autostart(enabled: bool) -> Result<(), String> {
+    unsafe {
+        let key = wide(RUN_KEY);
+        let mut hkey = HKEY::default();
+        let st = RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            0,
+            PWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        );
+        if st != ERROR_SUCCESS {
+            return Err(format!("Windows registry write failed (error {})", st.0));
+        }
+        let val = wide(RUN_VALUE);
+        let res = if enabled {
+            let cmd = wide(&current_exe_command());
+            let bytes = std::slice::from_raw_parts(cmd.as_ptr() as *const u8, cmd.len() * 2);
+            RegSetValueExW(hkey, PCWSTR(val.as_ptr()), 0, REG_SZ, Some(bytes))
+        } else {
+            let r = RegDeleteValueW(hkey, PCWSTR(val.as_ptr()));
+            if r == ERROR_FILE_NOT_FOUND {
+                ERROR_SUCCESS
+            } else {
+                r
+            }
+        };
+        let _ = RegCloseKey(hkey);
+        if res != ERROR_SUCCESS {
+            return Err(format!("Windows registry write failed (error {})", res.0));
+        }
+        Ok(())
     }
 }
 

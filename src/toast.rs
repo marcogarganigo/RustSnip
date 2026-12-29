@@ -1,11 +1,15 @@
 //! Lightweight own-drawn toast notification (bottom-right, no activation,
 //! excluded from captures so it never leaks into a recording or screenshot).
+//!
+//! RustSnip style: one squared dark card, a thin coloured mark on the left, a
+//! single icon and two lines of text. No badges, no blur, no heavy shadow.
 
-use crate::gfx::{Canvas, Surface, TAlign, TVAlign, W_SEMIBOLD};
+use crate::gfx::{Canvas, Surface, TAlign, TVAlign, W_MEDIUM, W_REGULAR, W_SEMIBOLD};
 use crate::icons::{draw_icon, Icon};
 use crate::platform::*;
 use crate::theme::Theme;
 use crate::util::{Color, Rect};
+use crate::widgets::{ellipsize, R_LG};
 use windows::core::PCWSTR;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Foundation::*;
@@ -13,8 +17,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const CLASS_TOAST: &str = "RustSnipToast";
 const TIMER_DISMISS: usize = 1;
-const TOAST_W: i32 = 376;
-const TOAST_H: i32 = 84;
+const TOAST_W: i32 = 348;
+const TOAST_H: i32 = 60;
+const TOAST_MS: u32 = 3600;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ToastKind {
@@ -50,6 +55,10 @@ pub fn register(icon: HICON) {
     }
 }
 
+fn corner(s: f32) -> i32 {
+    (R_LG * s) as i32
+}
+
 pub fn show(title: &str, body: &str, kind: ToastKind) {
     unsafe {
         let class_w = crate::util::wide(CLASS_TOAST);
@@ -67,8 +76,9 @@ pub fn show(title: &str, body: &str, kind: ToastKind) {
                 let x = m.work.right() - w - (16.0 * st.scale) as i32;
                 let y = m.work.bottom() - h - (16.0 * st.scale) as i32;
                 SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW).ok();
-                round_window_region(hwnd, w, h, (12.0 * st.scale) as i32);
-                let _ = SetTimer(hwnd, TIMER_DISMISS, 4800, None);
+                round_window_region(hwnd, w, h, corner(st.scale));
+                let _ = KillTimer(hwnd, TIMER_DISMISS);
+                let _ = SetTimer(hwnd, TIMER_DISMISS, TOAST_MS, None);
                 let _ = InvalidateRect(hwnd, None, false);
                 return;
             }
@@ -105,12 +115,12 @@ pub fn show(title: &str, body: &str, kind: ToastKind) {
                 return;
             }
         };
-        round_window_region(hwnd, w, h, (12.0 * scale) as i32);
+        round_window_region(hwnd, w, h, corner(scale));
         hide_from_capture(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
         let _ = InvalidateRect(hwnd, None, false);
-        let _ = SetTimer(hwnd, TIMER_DISMISS, 4800, None);
+        let _ = SetTimer(hwnd, TIMER_DISMISS, TOAST_MS, None);
         let _ = UpdateWindow(hwnd);
     }
 }
@@ -183,11 +193,7 @@ unsafe extern "system" fn toast_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
             }
             LRESULT(0)
         }
-        WM_LBUTTONUP => {
-            let _ = DestroyWindow(hwnd);
-            LRESULT(0)
-        }
-        WM_CLOSE => {
+        WM_LBUTTONUP | WM_CLOSE => {
             let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
@@ -205,25 +211,28 @@ unsafe extern "system" fn toast_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
 fn paint_toast(c: &mut Canvas, theme: &Theme, s: f32, title: &str, body: &str, kind: ToastKind) {
     let (w, h) = c.size();
     let full = Rect::new(0.0, 0.0, w, h);
-    // Dark neutral card, inset a little so a soft shadow rim still shows inside the rounded window region.
-    let card = full.inset(2.0 * s);
-    c.drop_shadow(card.inset(1.0 * s), 11.0 * s, 2.0 * s, 0.6);
-    c.fill_round(card, 12.0 * s, Color::hex(0x17171A, 0.985));
-    c.stroke_round(card.inset(0.5), 11.5 * s, Color::new(1.0, 1.0, 1.0, 0.09), 1.0);
-    // soft tinted icon badge
-    let (icon, col) = match kind {
+    // Squared dark card in the logo tile colours, inset 1 px for a hairline rim.
+    let card = full.inset(1.0 * s);
+    let rad = R_LG * s;
+    c.fill_round(card, rad, Color::hex(0x121216, 0.985));
+    c.stroke_round(card.inset(0.5), (rad - 0.5).max(1.0), Color::new(1.0, 1.0, 1.0, 0.10), 1.0);
+    let (icon, mark) = match kind {
         ToastKind::Info => (Icon::Info, theme.accent),
-        ToastKind::Success => (Icon::Check, Color::hex(0xFAFAFA, 1.0)),
-        ToastKind::Warning => (Icon::Warning, Color::hex(0xF87171, 1.0)),
+        ToastKind::Success => (Icon::Check, theme.accent),
+        ToastKind::Warning => (Icon::Warning, Color::hex(0xF0A63C, 1.0)),
         ToastKind::Error => (Icon::Warning, Color::hex(0xF87171, 1.0)),
     };
-    let badge = 28.0 * s;
-    let bx = card.x + 15.0 * s;
-    let irect = Rect::new(bx, card.center().y - badge * 0.5, badge, badge);
-    c.fill_circle(irect.center(), 15.0 * s, col.alpha(0.14));
-    draw_icon(c, icon, irect.inset(5.5 * s), col, 1.0);
-    let tx = bx + badge + 11.0 * s;
+    // Thin status mark on the left edge.
+    c.fill_round(Rect::new(card.x, card.y + 12.0 * s, 3.0 * s, card.h - 24.0 * s), 1.5 * s, mark);
+    // Single 16 px icon aligned with the title line.
+    let isz = 16.0 * s;
+    draw_icon(c, icon, Rect::new(card.x + 17.0 * s, card.y + 11.0 * s, isz, isz), mark, 1.0);
+    let tx = card.x + 41.0 * s;
     let tw = (card.right() - tx - 12.0 * s).max(40.0 * s);
-    c.text(title, Rect::new(tx, card.y + 12.0 * s, tw, 20.0 * s), 13.0 * s, W_SEMIBOLD, theme.text, TAlign::Left, TVAlign::Middle, false);
-    c.text(body, Rect::new(tx, card.y + 32.0 * s, tw, 36.0 * s), 12.0 * s, 400, theme.text_secondary, TAlign::Left, TVAlign::Top, true);
+    let t_s = ellipsize(c, title, 12.5 * s, W_SEMIBOLD, tw);
+    c.text(&t_s, Rect::new(tx, card.y + 9.0 * s, tw, 18.0 * s), 12.5 * s, W_SEMIBOLD, Color::hex(0xF4F4F5, 1.0), TAlign::Left, TVAlign::Middle, false);
+    if !body.is_empty() {
+        let b_s = ellipsize(c, body, 11.5 * s, W_REGULAR, tw);
+        c.text(&b_s, Rect::new(tx, card.y + 28.0 * s, tw, 17.0 * s), 11.5 * s, W_MEDIUM, Color::hex(0xA1A1AA, 1.0), TAlign::Left, TVAlign::Middle, false);
+    }
 }

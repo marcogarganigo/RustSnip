@@ -100,7 +100,7 @@ pub fn open_pin(image: RgbaImage) {
                 return;
             }
         };
-        round_window_region(hwnd, w, h, (10.0 * scale) as i32);
+        round_window_region(hwnd, w, h, (6.0 * scale) as i32);
         // Activate the pin so Esc, Ctrl+C and Ctrl+S work right away.
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_SHOWWINDOW);
@@ -210,7 +210,7 @@ unsafe extern "system" fn pin_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                     c.draw_image(key, Rect::new(0.0, 0.0, w as f32, h as f32), None, 1.0, true);
                 }
                 // subtle border
-                c.stroke_round(Rect::new(0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0), 9.5 * s, Color::new(1.0, 1.0, 1.0, 0.12), 1.0);
+                c.stroke_round(Rect::new(0.5, 0.5, w as f32 - 1.0, h as f32 - 1.0), 5.5 * s, Color::new(1.0, 1.0, 1.0, 0.12), 1.0);
                 if show_close {
                     let br = close_draw_rect(w as f32, s);
                     c.fill_circle(br.center(), 13.0 * s, Color::new(0.0, 0.0, 0.0, 0.55));
@@ -312,7 +312,7 @@ unsafe extern "system" fn pin_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             let ny = st.origin.1 + (old_h - nh) / 2;
             SetWindowPos(hwnd, HWND_TOPMOST, nx, ny, nw, nh, SWP_NOACTIVATE).ok();
             st.origin = (nx, ny);
-            round_window_region(hwnd, nw, nh, (10.0 * st.scale) as i32);
+            round_window_region(hwnd, nw, nh, (6.0 * st.scale) as i32);
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }

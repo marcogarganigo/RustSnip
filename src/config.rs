@@ -286,6 +286,9 @@ pub struct Config {
     pub recent_colors: Vec<String>,
     pub history_limit: u32,
     pub show_notifications: bool,
+    /// When true RustSnip takes over the Print Screen key: Windows no longer
+    /// opens its own screenshot tool and RustSnip starts with Windows.
+    pub default_screenshot_tool: bool,
 }
 
 impl Default for Config {
@@ -334,6 +337,7 @@ impl Default for Config {
             recent_colors: Vec::new(),
             history_limit: 500,
             show_notifications: true,
+            default_screenshot_tool: false,
         }
     }
 }

@@ -489,7 +489,7 @@ struct CtlState {
 }
 
 fn ctl_size(s: f32) -> (i32, i32) {
-    ((420.0 * s).round() as i32, (48.0 * s).round() as i32)
+    ((404.0 * s).round() as i32, (44.0 * s).round() as i32)
 }
 
 pub fn register(icon: HICON) {
@@ -611,7 +611,7 @@ pub fn start_recording(rect: IntRect, gif: bool) {
             cs.hwnd = hwnd;
             cs.surface.set_hwnd(hwnd);
         }
-        round_window_region(hwnd, w, h, (14.0 * s) as i32);
+        round_window_region(hwnd, w, h, (6.0 * s) as i32);
         let _ = hide_from_capture(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
         force_foreground(hwnd.0 as isize);
@@ -725,8 +725,12 @@ fn record_mp4_inner(job: &RecJob) -> Result<(), String> {
             return Err(e);
         }
     };
+    // `frame_ns` is in 100-nanosecond units (the Media Foundation sample time
+    // unit), so the wall-clock frame interval is 100 times larger. Using the
+    // raw value here made the capture loop run up to 100x too fast and the
+    // on-screen timer count several seconds per real second.
     let frame_ns = 10_000_000i64 / fps as i64;
-    let frame_dur = Duration::from_nanos(frame_ns as u64);
+    let frame_dur = Duration::from_nanos((frame_ns * 100) as u64);
     let audio_frames_per_frame = (48000 / fps).max(1) as usize;
     let audio_ns = (audio_frames_per_frame as i64) * 10_000_000 / 48000;
     let mut index: u64 = 0;
@@ -981,9 +985,10 @@ fn ctl_draw(c: &mut Canvas, st: &mut CtlState) {
     let (w, h) = (ctl_size(s).0 as f32, ctl_size(s).1 as f32);
     c.clear(Color::new(0.0, 0.0, 0.0, 0.0));
     let bar = Rect::new(0.0, 0.0, w, h);
-    let border = if st.theme.dark { Color::new(1.0, 1.0, 1.0, 0.11) } else { st.theme.border };
-    c.fill_round(bar, 14.0 * s, st.theme.surface.alpha(0.96));
-    c.stroke_round(bar.inset(0.5), 13.5 * s, border, 1.0);
+    let border = if st.theme.dark { Color::new(1.0, 1.0, 1.0, 0.12) } else { st.theme.border };
+    // Squared toolbar in the RustSnip style (6 px radius, hairline border).
+    c.fill_round(bar, 6.0 * s, st.theme.surface.alpha(0.97));
+    c.stroke_round(bar.inset(0.5), 5.5 * s, border, 1.0);
     let fg = st.theme.text;
     let sub = st.theme.text_secondary;
     let sh = &st.shared;
@@ -992,13 +997,13 @@ fn ctl_draw(c: &mut Canvas, st: &mut CtlState) {
     let countdown = sh.countdown_ms.load(Ordering::SeqCst);
 
     // Recording dot
-    let dot_c = Point::new(21.0 * s, h * 0.5);
+    let dot_c = Point::new(19.0 * s, h * 0.5);
     if paused {
-        c.fill_circle(dot_c, 6.0 * s, Color::new(1.0, 1.0, 1.0, 0.45));
+        c.fill_round(Rect::new(dot_c.x - 5.0 * s, dot_c.y - 5.0 * s, 10.0 * s, 10.0 * s), 2.0 * s, Color::new(1.0, 1.0, 1.0, 0.40));
     } else {
         let phase = (sh.frames.load(Ordering::SeqCst) / 3) % 2;
         let a = if countdown > 0 || phase == 0 { 1.0 } else { 0.55 };
-        c.fill_circle(dot_c, 7.0 * s, Color::hex(0xFF453A, a));
+        c.fill_circle(dot_c, 5.5 * s, Color::hex(0xFF453A, a));
     }
 
     // Elapsed / countdown (elapsed runs in monospace so the width does not jitter)
@@ -1012,57 +1017,57 @@ fn ctl_draw(c: &mut Canvas, st: &mut CtlState) {
     } else {
         (elapsed, true)
     };
-    let main_rect = Rect::new(36.0 * s, 4.0 * s, 156.0 * s, 22.0 * s);
+    let main_rect = Rect::new(34.0 * s, 4.0 * s, 170.0 * s, 20.0 * s);
     if mono {
-        c.text_mono(&main_text, main_rect, 14.0 * s, fg, TAlign::Left, TVAlign::Middle, false);
+        c.text_mono(&main_text, main_rect, 13.5 * s, fg, TAlign::Left, TVAlign::Middle, false);
     } else {
-        c.text(&main_text, main_rect, 13.0 * s, W_SEMIBOLD, fg, TAlign::Left, TVAlign::Middle, false);
+        c.text(&main_text, main_rect, 12.5 * s, W_SEMIBOLD, fg, TAlign::Left, TVAlign::Middle, false);
     }
     let detail = if st.is_gif {
         format!("GIF  ·  {} fps  ·  {}×{}", st.fps, st.rect.w, st.rect.h)
     } else {
         format!("MP4  ·  {}×{}  ·  {} fps", st.rect.w, st.rect.h, st.fps)
     };
-    c.text(&detail, Rect::new(36.0 * s, 25.0 * s, 184.0 * s, 16.0 * s), 10.5 * s, W_MEDIUM, sub, TAlign::Left, TVAlign::Middle, false);
+    c.text(&detail, Rect::new(34.0 * s, 22.0 * s, 176.0 * s, 15.0 * s), 10.5 * s, W_MEDIUM, sub, TAlign::Left, TVAlign::Middle, false);
 
     // Audio indicators (MP4 only), between the text block and the pause button.
-    let mut ax = 224.0 * s;
-    let icon_y = (h - 16.0 * s) * 0.5;
+    let mut ax = 218.0 * s;
+    let icon_y = (h - 15.0 * s) * 0.5;
     if !st.is_gif && sh.audio_sys.load(Ordering::SeqCst) {
-        draw_icon(c, Icon::Speaker, Rect::new(ax, icon_y, 16.0 * s, 16.0 * s), sub, 1.0);
-        ax += 20.0 * s;
+        draw_icon(c, Icon::Speaker, Rect::new(ax, icon_y, 15.0 * s, 15.0 * s), sub, 1.0);
+        ax += 19.0 * s;
     }
     if !st.is_gif && sh.audio_mic.load(Ordering::SeqCst) {
-        draw_icon(c, Icon::Mic, Rect::new(ax, icon_y, 16.0 * s, 16.0 * s), sub, 1.0);
+        draw_icon(c, Icon::Mic, Rect::new(ax, icon_y, 15.0 * s, 15.0 * s), sub, 1.0);
     }
 
-    // Pause: ghost icon button with a hover pill
-    let pause_btn = Rect::new(w - 150.0 * s, (h - 30.0 * s) * 0.5, 32.0 * s, 30.0 * s);
+    // Pause: ghost icon button
+    let pause_btn = Rect::new(w - 134.0 * s, (h - 28.0 * s) * 0.5, 30.0 * s, 28.0 * s);
     st.pause_rect = pause_btn;
     let pause_hover = !stopping && pause_btn.contains(st.mouse);
     if pause_hover {
-        c.fill_round(pause_btn, 9.0 * s, Color::new(1.0, 1.0, 1.0, if st.theme.dark { 0.08 } else { 0.06 }));
+        c.fill_round(pause_btn, 4.0 * s, Color::new(1.0, 1.0, 1.0, if st.theme.dark { 0.08 } else { 0.06 }));
     }
     draw_icon(
         c,
         if paused { Icon::Play } else { Icon::Pause },
-        pause_btn.inset(8.0 * s),
+        pause_btn.inset(7.0 * s),
         if stopping { sub } else if pause_hover { fg } else { fg.alpha(0.82) },
         1.0,
     );
 
-    // Stop: primary pill
-    let stop_btn = Rect::new(w - 112.0 * s, (h - 30.0 * s) * 0.5, 100.0 * s, 30.0 * s);
+    // Stop: primary button
+    let stop_btn = Rect::new(w - 98.0 * s, (h - 28.0 * s) * 0.5, 90.0 * s, 28.0 * s);
     st.stop_rect = stop_btn;
     let stop_hover = !stopping && stop_btn.contains(st.mouse);
     if stopping {
-        c.fill_round(stop_btn, 9.0 * s, Color::new(1.0, 1.0, 1.0, if st.theme.dark { 0.08 } else { 0.06 }));
+        c.fill_round(stop_btn, 4.0 * s, Color::new(1.0, 1.0, 1.0, if st.theme.dark { 0.08 } else { 0.06 }));
         c.center_text("Saving…", stop_btn, 12.0 * s, W_SEMIBOLD, sub);
     } else {
-        c.fill_round(stop_btn, 9.0 * s, if stop_hover { st.theme.accent_hover } else { st.theme.accent });
-        let sq = Rect::new(stop_btn.x + 16.0 * s, stop_btn.center().y - 4.5 * s, 9.0 * s, 9.0 * s);
-        c.fill_round(sq, 2.0 * s, st.theme.on_accent);
-        c.center_text("Stop", Rect::new(stop_btn.x + 30.0 * s, stop_btn.y, stop_btn.w - 32.0 * s, stop_btn.h), 12.0 * s, W_SEMIBOLD, st.theme.on_accent);
+        c.fill_round(stop_btn, 4.0 * s, if stop_hover { st.theme.accent_hover } else { st.theme.accent });
+        let sq = Rect::new(stop_btn.x + 15.0 * s, stop_btn.center().y - 4.0 * s, 8.0 * s, 8.0 * s);
+        c.fill_round(sq, 1.5 * s, st.theme.on_accent);
+        c.center_text("Stop", Rect::new(stop_btn.x + 28.0 * s, stop_btn.y, stop_btn.w - 30.0 * s, stop_btn.h), 12.0 * s, W_SEMIBOLD, st.theme.on_accent);
     }
 }
 
@@ -1083,6 +1088,9 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             LRESULT(0)
         }
         WM_TIMER => {
+            // Keep the control bar above other topmost windows (fullscreen
+            // video players and games can otherwise cover it) and repaint.
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }

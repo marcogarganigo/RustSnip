@@ -321,23 +321,29 @@ fn show_tray_menu(hwnd: HWND) {
     };
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
-        menu_add(menu, CMD_SETTINGS, "RustSnip", true);
+        menu_add(menu, CMD_SETTINGS, "Open RustSnip", true);
         menu_add(menu, CMD_HISTORY, &format!("History{}", hotkey_hint(&cfg.hotkeys.history)), true);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        menu_add(menu, CMD_REGION, &format!("Capture region{}", hotkey_hint(&cfg.hotkeys.region)), true);
-        menu_add(menu, CMD_WINDOW, &format!("Capture window{}", hotkey_hint(&cfg.hotkeys.window)), true);
-        menu_add(menu, CMD_MONITOR, "Capture monitor", true);
-        menu_add(menu, CMD_FULLSCREEN, &format!("Capture fullscreen{}", hotkey_hint(&cfg.hotkeys.fullscreen)), true);
-        menu_add(menu, CMD_FREEFORM, "Freeform capture", true);
-        menu_add(menu, CMD_MULTI, "Multi-region capture", true);
-        menu_add(menu, CMD_SCROLL, &format!("Scrolling capture{}", hotkey_hint(&cfg.hotkeys.scrolling)), true);
-        menu_add(menu, CMD_LAST_REGION, &format!("Last region{}", hotkey_hint(&cfg.hotkeys.last_region)), cfg.last_region.is_some());
+        // Capture submenu: one place for every screenshot mode.
+        let Ok(capture) = CreatePopupMenu() else { return };
+        menu_add(capture, CMD_REGION, &format!("Region{}", hotkey_hint(&cfg.hotkeys.region)), true);
+        menu_add(capture, CMD_WINDOW, &format!("Window{}", hotkey_hint(&cfg.hotkeys.window)), true);
+        menu_add(capture, CMD_MONITOR, "Monitor", true);
+        menu_add(capture, CMD_FULLSCREEN, &format!("Fullscreen{}", hotkey_hint(&cfg.hotkeys.fullscreen)), true);
+        menu_add(capture, CMD_FREEFORM, "Freeform", true);
+        menu_add(capture, CMD_MULTI, "Multi-region", true);
+        menu_add(capture, CMD_SCROLL, &format!("Scrolling{}", hotkey_hint(&cfg.hotkeys.scrolling)), true);
+        menu_add(capture, CMD_LAST_REGION, &format!("Last region{}", hotkey_hint(&cfg.hotkeys.last_region)), cfg.last_region.is_some());
         let delay_s = cfg.capture_delay_ms as f64 / 1000.0;
-        menu_add(menu, CMD_DELAYED, &format!("Delayed region capture ({delay_s:.0} s)"), true);
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        menu_add(menu, CMD_REC_MP4, &format!("Record MP4 (region){}", hotkey_hint(&cfg.hotkeys.record_mp4)), true);
-        menu_add(menu, CMD_REC_GIF, &format!("Record GIF (region){}", hotkey_hint(&cfg.hotkeys.record_gif)), true);
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        menu_add(capture, CMD_DELAYED, &format!("Delayed ({delay_s:.0} s)"), true);
+        let capture_w = wide("Capture");
+        let _ = AppendMenuW(menu, MF_POPUP, capture.0 as usize, PCWSTR(capture_w.as_ptr()));
+        // Record submenu.
+        let Ok(record) = CreatePopupMenu() else { return };
+        menu_add(record, CMD_REC_MP4, &format!("MP4 video (region){}", hotkey_hint(&cfg.hotkeys.record_mp4)), true);
+        menu_add(record, CMD_REC_GIF, &format!("Animated GIF (region){}", hotkey_hint(&cfg.hotkeys.record_gif)), true);
+        let record_w = wide("Record");
+        let _ = AppendMenuW(menu, MF_POPUP, record.0 as usize, PCWSTR(record_w.as_ptr()));
         // Tools submenu
         let Ok(tools) = CreatePopupMenu() else { return };
         menu_add(tools, CMD_OCR, &format!("Extract text (OCR){}", hotkey_hint(&cfg.hotkeys.ocr)), true);
@@ -974,11 +980,19 @@ pub fn run() -> i32 {
     unsafe {
         let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
     }
-    let host_mutex = unsafe { CreateMutexW(None, true, windows::core::w!("Local\\RustSnip.SingleInstance")) };
-    let already = unsafe { GetLastError() == ERROR_ALREADY_EXISTS };
+    // Developer snapshots (RUSTSNIP_SNAPSHOT_DIR) run without the single-instance
+    // lock, tray icon, hotkeys or registry sync, so they never touch a live
+    // RustSnip session.
+    let snapshot = std::env::var_os("RUSTSNIP_SNAPSHOT_DIR").is_some();
+    let host_mutex = if snapshot {
+        None
+    } else {
+        Some(unsafe { CreateMutexW(None, true, windows::core::w!("Local\\RustSnip.SingleInstance")) })
+    };
+    let already = matches!(&host_mutex, Some(Ok(_))) && unsafe { GetLastError() == ERROR_ALREADY_EXISTS };
     if already {
         forward_to_running_instance();
-        if let Ok(h) = host_mutex {
+        if let Some(Ok(h)) = host_mutex {
             unsafe {
                 let _ = CloseHandle(h);
             }
@@ -986,6 +1000,14 @@ pub fn run() -> i32 {
         return 0;
     }
     init_shared();
+    // Keep the Windows Print Screen switch and the autostart entry in sync with
+    // the saved "default screenshot tool" setting.
+    if !snapshot && crate::app::cfg().default_screenshot_tool {
+        let _ = crate::platform::set_print_screen_opens_windows_tool(false);
+        if !crate::platform::autostart_enabled() {
+            let _ = crate::platform::set_autostart(true);
+        }
+    }
     let icon = make_app_icon(32);
     {
         let mut sh = lock_shared();
@@ -1033,19 +1055,21 @@ pub fn run() -> i32 {
         let mut sh = lock_shared();
         sh.host = host_isize;
     }
-    add_tray_icon();
-    let hook = hotkeys::install_keyboard_hook(host_isize);
-    {
-        let mut sh = lock_shared();
-        sh.hook = hook;
-    }
-    if hook == 0 {
-        paths().log("PrintScreen low-level hook could not be installed; PrintScreen hotkeys are disabled.");
-    }
-    register_all_hotkeys();
-    let status = hotkey_status();
-    if !status.failures.is_empty() {
-        paths().log(&format!("Hotkey registration issues: {}", status.failures.join("; ")));
+    if !snapshot {
+        add_tray_icon();
+        let hook = hotkeys::install_keyboard_hook(host_isize);
+        {
+            let mut sh = lock_shared();
+            sh.hook = hook;
+        }
+        if hook == 0 {
+            paths().log("PrintScreen low-level hook could not be installed; PrintScreen hotkeys are disabled.");
+        }
+        register_all_hotkeys();
+        let status = hotkey_status();
+        if !status.failures.is_empty() {
+            paths().log(&format!("Hotkey registration issues: {}", status.failures.join("; ")));
+        }
     }
 
     // Command-line actions for the first instance (also used for automation).
@@ -1065,7 +1089,7 @@ pub fn run() -> i32 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        if let Ok(h) = host_mutex {
+        if let Some(Ok(h)) = host_mutex {
             let _ = CloseHandle(h);
         }
     }

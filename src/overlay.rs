@@ -349,15 +349,15 @@ struct OverlayState {
 // ---- palette / style -------------------------------------------------------
 
 fn accent() -> Color {
-    Color::hex(0xFAFAFA, 1.0)
+    Color::hex(0xEE8A52, 1.0)
 }
 
 fn on_accent() -> Color {
-    Color::hex(0x09090B, 1.0)
+    Color::hex(0x1C0E06, 1.0)
 }
 
 fn bar_bg() -> Color {
-    Color::hex(0x0B0B0E, 0.97)
+    Color::hex(0x121216, 0.97)
 }
 
 fn icon_fg() -> Color {
@@ -385,7 +385,7 @@ fn border_soft() -> Color {
 }
 
 fn panel_bg() -> Color {
-    Color::hex(0x101013, 0.98)
+    Color::hex(0x15151A, 0.98)
 }
 
 fn parse_annot_color(name: &str) -> Color {
@@ -495,12 +495,16 @@ pub fn register(icon: HICON) {
 
 pub fn show_overlay(mode: StartMode, auto: Option<AutoRun>) {
     let t0 = std::time::Instant::now();
-    unsafe {
-        let class_w = crate::util::wide(CLASS_OVERLAY);
-        if let Ok(existing) = FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) {
-            if !existing.0.is_null() {
-                force_foreground(existing.0 as isize);
-                return;
+    // Developer snapshots never touch a live overlay window.
+    let snapshot_mode = std::env::var_os("RUSTSNIP_SNAPSHOT_DIR").is_some();
+    if !snapshot_mode {
+        unsafe {
+            let class_w = crate::util::wide(CLASS_OVERLAY);
+            if let Ok(existing) = FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) {
+                if !existing.0.is_null() {
+                    force_foreground(existing.0 as isize);
+                    return;
+                }
             }
         }
     }
@@ -637,6 +641,17 @@ pub fn show_overlay(mode: StartMode, auto: Option<AutoRun>) {
         if let Some(s) = state(hwnd) {
             s.hwnd = hwnd;
             s.surface.set_hwnd(hwnd);
+        }
+        if snapshot_mode {
+            // Render the states offscreen and close, without showing the overlay.
+            app::lock_shared().overlay_active = true;
+            if let Some(s) = state(hwnd) {
+                if !SNAPSHOT_DONE.swap(true, Ordering::SeqCst) {
+                    snapshot_overlay_states(s);
+                }
+            }
+            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            return;
         }
         app::lock_shared().overlay_active = true;
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -2244,12 +2259,16 @@ impl OverlayState {
         let sel_r = Rect::from_irect(bounds);
         let below = sel_r.bottom() + 10.0 * s;
         let above = sel_r.y - 10.0 * s - total_h;
+        // Below the selection first, then above it. When neither fits (a
+        // fullscreen or edge-to-edge selection) the toolbar docks at the TOP
+        // of the screen, so it always stays visible and never sinks under the
+        // taskbar or off the bottom edge.
         let y0 = if below + total_h <= vs_h - 4.0 * s {
             below
         } else if above >= 4.0 * s {
             above
         } else {
-            (vs_h - total_h - 4.0 * s).max(4.0 * s)
+            10.0 * s
         };
         let my = y0.clamp(4.0 * s, (vs_h - total_h - 4.0 * s).max(4.0 * s));
         let mx = (sel_r.center().x - main_w * 0.5).clamp(4.0 * s, (vs_w - main_w - 4.0 * s).max(4.0 * s));
@@ -2455,9 +2474,9 @@ fn render_bar_bg(c: &mut Canvas, rect: Rect, s: f32, vs_w: f32, vs_h: f32) {
     let y = rect.y.clamp(0.0, (vs_h - rect.h - 2.0).max(0.0));
     let x = rect.x.clamp(0.0, (vs_w - rect.w - 2.0).max(0.0));
     let r = Rect::new(x, y, rect.w, rect.h);
-    c.drop_shadow(r, 12.0 * s, 9.0 * s, 0.34);
-    c.fill_round(r, 12.0 * s, bar_bg());
-    c.stroke_round(r.inset(0.5), 11.5 * s, border_soft(), 1.0);
+    c.drop_shadow(r, 6.0 * s, 8.0 * s, 0.34);
+    c.fill_round(r, 6.0 * s, bar_bg());
+    c.stroke_round(r.inset(0.5), 5.5 * s, border_soft(), 1.0);
 }
 
 fn draw_bar_button(
@@ -2473,13 +2492,13 @@ fn draw_bar_button(
     enabled: bool,
     top: bool,
 ) {
-    let radius = 7.0 * s;
+    let radius = 4.0 * s;
     let inset = if top { 8.5 * s } else { 8.0 * s };
     if accent_btn {
         let fill = if pressed {
-            Color::hex(0xD4D4D8, 1.0)
+            Color::hex(0xD8733B, 1.0)
         } else if hovered {
-            Color::hex(0xE4E4E7, 1.0)
+            Color::hex(0xF59B66, 1.0)
         } else {
             accent()
         };
@@ -2541,8 +2560,9 @@ fn draw_size_badge(c: &mut Canvas, r: IntRect, s: f32, vs_w: f32, _vs_h: f32) {
     }
     x = x.clamp(4.0 * s, (vs_w - w - 4.0 * s).max(4.0 * s));
     let rect = Rect::new(x, y, w, h);
-    c.drop_shadow(rect, h * 0.5, 5.0 * s, 0.28);
-    c.pill(rect, panel_bg(), Color::new(1.0, 1.0, 1.0, 0.16), Some(h * 0.5));
+    c.drop_shadow(rect, 4.0 * s, 5.0 * s, 0.28);
+    c.fill_round(rect, 4.0 * s, panel_bg());
+    c.stroke_round(rect.inset(0.5), 3.5 * s, Color::new(1.0, 1.0, 1.0, 0.16), 1.0);
     c.text(&text, rect, 11.5 * s, W_SEMIBOLD, Color::new(1.0, 1.0, 1.0, 0.96), TAlign::Center, TVAlign::Middle, false);
 }
 
@@ -2553,8 +2573,9 @@ fn draw_hint(c: &mut Canvas, text: &str, s: f32, vs_w: f32, vs_h: f32) {
     let x = ((vs_w - w) * 0.5).max(4.0 * s);
     let y = (vs_h - h - 18.0 * s).max(4.0 * s);
     let r = Rect::new(x, y, w, h);
-    c.drop_shadow(r, h * 0.5, 7.0 * s, 0.28);
-    c.pill(r, Color::hex(0x0B0B0E, 0.88), Color::new(1.0, 1.0, 1.0, 0.12), Some(h * 0.5));
+    c.drop_shadow(r, 6.0 * s, 6.0 * s, 0.28);
+    c.fill_round(r, 6.0 * s, Color::hex(0x121216, 0.90));
+    c.stroke_round(r.inset(0.5), 5.5 * s, Color::new(1.0, 1.0, 1.0, 0.12), 1.0);
     c.text(text, r, 12.5 * s, W_MEDIUM, Color::new(1.0, 1.0, 1.0, 0.92), TAlign::Center, TVAlign::Middle, false);
 }
 
@@ -2582,8 +2603,8 @@ fn draw_magnifier(c: &mut Canvas, st: &OverlayState, vs_w: f32, vs_h: f32, s: f3
     ly = ly.clamp(8.0 * s, (vs_h - outer_h - 8.0 * s).max(8.0 * s));
     let outer = Rect::new(lx, ly, outer_w, outer_h);
     c.drop_shadow(outer, 10.0 * s, 8.0 * s, 0.40);
-    c.fill_round(outer, 10.0 * s, panel_bg());
-    c.stroke_round(outer.inset(0.5), 9.5 * s, border_soft(), 1.0);
+    c.fill_round(outer, 6.0 * s, panel_bg());
+    c.stroke_round(outer.inset(0.5), 5.5 * s, border_soft(), 1.0);
     let gx = lx + pad;
     let gy = ly + pad;
     let px = p.x.round() as i32;
@@ -2854,8 +2875,9 @@ fn draw_hover_region(c: &mut Canvas, local: IntRect, label: &str, vs_w: f32, vs_
         y = rr.y + 6.0 * s;
     }
     let lr = Rect::new(x, y, w, h);
-    c.drop_shadow(lr, h * 0.5, 5.0 * s, 0.28);
-    c.pill(lr, panel_bg(), Color::new(1.0, 1.0, 1.0, 0.14), Some(h * 0.5));
+    c.drop_shadow(lr, 4.0 * s, 5.0 * s, 0.28);
+    c.fill_round(lr, 4.0 * s, panel_bg());
+    c.stroke_round(lr.inset(0.5), 3.5 * s, border_soft(), 1.0);
     c.text(label, lr, 12.0 * s, W_SEMIBOLD, Color::new(1.0, 1.0, 1.0, 0.96), TAlign::Center, TVAlign::Middle, false);
 }
 
@@ -2927,7 +2949,8 @@ fn draw_selection_content(c: &mut Canvas, st: &mut OverlayState, sel: IntRect, o
                 let cx = rr.center().x - w * 0.5;
                 let cy = rr.center().y - h * 0.5;
                 let lr = Rect::new(cx, cy, w, h);
-                c.pill(lr, panel_bg(), Color::new(1.0, 1.0, 1.0, 0.16), Some(h * 0.5));
+                c.fill_round(lr, 4.0 * s, panel_bg());
+                c.stroke_round(lr.inset(0.5), 3.5 * s, Color::new(1.0, 1.0, 1.0, 0.16), 1.0);
                 c.text(label, lr, 11.5 * s, W_SEMIBOLD, Color::new(1.0, 1.0, 1.0, 0.95), TAlign::Center, TVAlign::Middle, false);
             }
             _ => {
@@ -3053,9 +3076,9 @@ fn render_options(c: &mut Canvas, st: &OverlayState, layout: &BarLayout, vs_w: f
                 let ctr = it.rect.center();
                 let active = st.width_level == lvl;
                 if hovered == Some(it.hit) {
-                    c.fill_round(it.rect.inset(2.0 * s), 6.0 * s, hover_fill());
+                    c.fill_round(it.rect.inset(2.0 * s), 4.0 * s, hover_fill());
                 } else if active {
-                    c.fill_round(it.rect.inset(2.0 * s), 6.0 * s, active_fill());
+                    c.fill_round(it.rect.inset(2.0 * s), 4.0 * s, active_fill());
                 }
                 let col = if st.tool.is_filter() { icon_fg() } else { st.color };
                 let th = (2.0 + lvl as f32 * 2.0) * s;
@@ -3093,8 +3116,9 @@ fn render_tooltip(c: &mut Canvas, st: &OverlayState, layout: &BarLayout, vs_w: f
         (bar.y - h - 8.0 * s).max(4.0 * s)
     };
     let r = Rect::new(x, y, w, h);
-    c.drop_shadow(r, h * 0.5, 6.0 * s, 0.32);
-    c.pill(r, panel_bg(), Color::new(1.0, 1.0, 1.0, 0.14), Some(h * 0.5));
+    c.drop_shadow(r, 4.0 * s, 6.0 * s, 0.32);
+    c.fill_round(r, 4.0 * s, panel_bg());
+    c.stroke_round(r.inset(0.5), 3.5 * s, Color::new(1.0, 1.0, 1.0, 0.14), 1.0);
     c.text(&text, r, 12.0 * s, W_MEDIUM, Color::new(1.0, 1.0, 1.0, 0.96), TAlign::Center, TVAlign::Middle, false);
 }
 
@@ -3153,12 +3177,12 @@ fn render_color_picker(c: &mut Canvas, st: &OverlayState, vs_w: f32, vs_h: f32) 
 
     let panel = Rect::new(lx, ly + outer_h + gap, panel_w, panel_h);
     c.drop_shadow(panel, 10.0 * s, 8.0 * s, 0.32);
-    c.fill_round(panel, 10.0 * s, bar_bg());
-    c.stroke_round(panel.inset(0.5), 9.5 * s, border_soft(), 1.0);
+    c.fill_round(panel, 6.0 * s, bar_bg());
+    c.stroke_round(panel.inset(0.5), 5.5 * s, border_soft(), 1.0);
     let pp = 10.0 * s;
     let sw = Rect::new(panel.x + pp, panel.y + pp, 40.0 * s, 40.0 * s);
-    c.fill_round(sw, 7.0 * s, col);
-    c.stroke_round(sw.inset(0.5), 6.5 * s, Color::new(1.0, 1.0, 1.0, 0.28), 1.0);
+    c.fill_round(sw, 3.0 * s, col);
+    c.stroke_round(sw.inset(0.5), 2.5 * s, Color::new(1.0, 1.0, 1.0, 0.28), 1.0);
     let ri = (col.r * 255.0).round().clamp(0.0, 255.0) as u8;
     let gi = (col.g * 255.0).round().clamp(0.0, 255.0) as u8;
     let bi = (col.b * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -3283,8 +3307,9 @@ fn render_ruler(c: &mut Canvas, st: &OverlayState, vs_w: f32, vs_h: f32) {
         let cx = (rect.center().x - pill_w * 0.5).clamp(4.0 * s, (vs_w - pill_w - 4.0 * s).max(4.0 * s));
         let cy = (a.y.min(b.y) - pill_h - 8.0 * s).max(4.0 * s);
         let pr = Rect::new(cx, cy, pill_w, pill_h);
-        c.drop_shadow(pr, pill_h * 0.5, 6.0 * s, 0.30);
-        c.pill(pr, panel_bg(), green.alpha(0.55), Some(pill_h * 0.5));
+        c.drop_shadow(pr, 4.0 * s, 6.0 * s, 0.30);
+        c.fill_round(pr, 4.0 * s, panel_bg());
+        c.stroke_round(pr.inset(0.5), 3.5 * s, green.alpha(0.55), 1.0);
         c.text(&text, pr, 12.5 * s, W_SEMIBOLD, Color::new(1.0, 1.0, 1.0, 0.96), TAlign::Center, TVAlign::Middle, false);
 
         // Width / height edge labels
@@ -3293,10 +3318,10 @@ fn render_ruler(c: &mut Canvas, st: &OverlayState, vs_w: f32, vs_h: f32) {
         let (ww, _) = c.measure_text(&wl, 11.0 * s, W_SEMIBOLD);
         let (hw, _) = c.measure_text(&hl, 11.0 * s, W_SEMIBOLD);
         let wr = Rect::new((rect.center().x - (ww + 16.0 * s) * 0.5).clamp(4.0 * s, (vs_w - ww - 20.0 * s).max(4.0 * s)), (rect.bottom() + 8.0 * s).min(vs_h - 26.0 * s), ww + 16.0 * s, 22.0 * s);
-        c.pill(wr, panel_bg().alpha(0.92), green.alpha(0.45), Some(6.0 * s));
+        c.pill(wr, panel_bg().alpha(0.92), green.alpha(0.45), Some(3.0 * s));
         c.text(&wl, wr, 11.0 * s, W_SEMIBOLD, green, TAlign::Center, TVAlign::Middle, false);
         let hr = Rect::new((rect.right() + 8.0 * s).min((vs_w - hw - 24.0 * s).max(4.0 * s)), (rect.center().y - 11.0 * s).clamp(4.0 * s, vs_h - 26.0 * s), hw + 16.0 * s, 22.0 * s);
-        c.pill(hr, panel_bg().alpha(0.92), green.alpha(0.45), Some(6.0 * s));
+        c.pill(hr, panel_bg().alpha(0.92), green.alpha(0.45), Some(3.0 * s));
         c.text(&hl, hr, 11.0 * s, W_SEMIBOLD, green, TAlign::Center, TVAlign::Middle, false);
     }
     draw_hint(c, "Drag to measure  ·  Shift snaps  ·  Right-click resets  ·  Esc", s, vs_w, vs_h);
@@ -3442,4 +3467,22 @@ fn snapshot_overlay_states(st: &mut OverlayState) {
     st.ruler_end = Some(Point::new(fw * 0.62, fh * 0.58));
     st.cursor = Point::new(fw * 0.62, fh * 0.58);
     crate::gfx::snapshot_to_env("overlay-ruler", w, h, |c| render(c, st));
+
+    // 5. Fullscreen capture: the toolbar docks at the TOP of the screen and
+    // stays visible instead of dropping under the taskbar.
+    st.stage = Stage::Selected;
+    st.mode = ToolMode::Fullscreen;
+    st.selection = Some(view_rect(st.vs));
+    st.sel_scale_val = st.open_scale;
+    st.tool = AnnotTool::Pointer;
+    st.annotations.clear();
+    st.text_edit = None;
+    st.mouse_in = false;
+    let layout = st.layout();
+    if let Some(it) = layout.main_items.iter().find(|it| it.hit == Hit::Ctx(CtxAction::Copy)) {
+        st.cursor = it.rect.center();
+        st.mouse_in = true;
+    }
+    crate::gfx::snapshot_to_env("overlay-fullscreen", w, h, |c| render(c, st));
+    st.mouse_in = false;
 }

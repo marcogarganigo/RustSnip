@@ -284,8 +284,8 @@ fn draw_bar(c: &mut Canvas, st: &mut ScrollState) {
     let t = &st.theme;
     c.clear(Color::new(0.0, 0.0, 0.0, 0.0));
     let bar = Rect::new(0.0, 0.0, w, h);
-    c.fill_round(bar, 12.0 * s, if t.dark { Color::hex(0x1C1C1E, 0.98) } else { Color::hex(0xF7F7F8, 0.99) });
-    c.stroke_round(bar.inset(0.5), 11.5 * s, t.border, 1.0);
+    c.fill_round(bar, 6.0 * s, t.surface);
+    c.stroke_round(bar.inset(0.5), 5.5 * s, t.border_strong, 1.0);
     let fg = if t.dark { Color::new(1.0, 1.0, 1.0, 0.95) } else { Color::hex(0x1A1A1A, 1.0) };
     let sub = if t.dark { Color::new(1.0, 1.0, 1.0, 0.62) } else { Color::hex(0x555555, 1.0) };
     draw_icon(c, Icon::Scroll, Rect::new(12.0 * s, (h - 22.0 * s) * 0.5, 22.0 * s, 22.0 * s), t.accent, 1.05);
@@ -302,7 +302,7 @@ fn draw_bar(c: &mut Canvas, st: &mut ScrollState) {
     let stop = Rect::new(w - 86.0 * s, (h - 30.0 * s) * 0.5, 72.0 * s, 30.0 * s);
     st.stop_rect = stop;
     let hover = stop.contains(st.mouse);
-    c.fill_round(stop, 7.0 * s, if hover { Color::hex(0xD13438, 0.95) } else { Color::hex(0xD13438, 0.80) });
+    c.fill_round(stop, 4.0 * s, if hover { Color::hex(0xD13438, 0.95) } else { Color::hex(0xD13438, 0.80) });
     c.center_text("Stop", stop, 12.5 * s, W_SEMIBOLD, Color::new(1.0, 1.0, 1.0, 1.0));
 }
 
