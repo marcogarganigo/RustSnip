@@ -57,7 +57,7 @@ RustSnip is a ShareX-style capture tool built directly on Win32, Direct2D, Direc
 
 ### Tools
 - **Pin to screen** — keep screenshots on top of other windows; drag to move, wheel to zoom
-- **OCR** — extract text from a screen region with the offline Windows OCR engine
+- **OCR** — extract text from a screen region with the offline Windows OCR engine; large captures are tiled and upscaled, dark themes are inverted first, so text stays accurate on 4K screens and tight UI text
 - **QR codes** — scan a QR code from the screen or generate your own
 - **Color picker** and **screen ruler**
 - **Image tools** — open, resize, rotate, flip, apply effects, pick the output format and quality, then copy or save as
@@ -80,7 +80,7 @@ RustSnip is a ShareX-style capture tool built directly on Win32, Direct2D, Direc
 - Workflows chain tasks such as copy, save, upload, copy URL, pin, OCR, QR scan and notifications — each with its own global hotkey
 
 ### Look and feel
-- RustSnip orange accent, warm near-black surfaces and squared corners
+- RustSnip orange accent, warm near-black surfaces and rounded corners on one radius ladder: window 8 px, cards 6 px, controls 4 px, chips 3 px (native DWM rounding on Windows 11, rounded window region on Windows 10)
 - Theme selector in the sidebar: Auto (follows Windows), Light, Dark — applied at once
 - Custom window frame with the RustSnip logo in the title bar, flat layout and Lucide icons throughout
 - One style for every window: settings, history, overlay toolbar, recorder bar and toasts
@@ -190,12 +190,12 @@ How RustSnip compares with the Windows screenshot tools (full method and feature
 
 | Metric | RustSnip | Snipping Tool | Snip & Sketch |
 | --- | ---: | ---: | ---: |
-| Size | 6.60 MiB, one exe | 3.22 MiB (uses .NET/WPF) | 3.67 MiB (MSIX) |
-| First visible window | 36 ms | 196 ms | — |
-| Fullscreen overlay with live capture | 246 ms | — | — |
-| Working set, idle | 10.6 MiB | 27.3 MiB (toolbar) | — |
-| Working set, overlay open (1920 × 1080) | 69.9 MiB | — | 75.0 MiB |
-| Idle CPU | 0.00% | 0.00% | — |
+| Size | 3.64 MiB, one exe | 3.22 MiB (uses .NET/WPF) | 3.67 MiB (MSIX) |
+| First visible window | 42 ms | 85 ms | — |
+| Fullscreen overlay with live capture | 227 ms | — | — |
+| Working set, idle | 10.4 MiB | 25.9 MiB (toolbar) | — |
+| Working set, overlay open (1920 × 1080) | 64.9 MiB | — | 75.2 MiB |
+| Idle CPU | 0.00% | 0.00% | 0.00% |
 | Video, GIF, OCR, QR, uploads, workflows | Yes | No | No |
 
 ## Support RustSnip
@@ -215,7 +215,7 @@ Bug reports, ideas and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIB
 ## Credits
 
 - Icons: [Lucide](https://lucide.dev) (ISC License)
-- Built with the Rust crates listed in [Cargo.toml](Cargo.toml), including `windows`, `image`, `rusqlite`, `serde`, `qrcode`, `rqrr`, `ureq` and `chrono`
+- Built with the Rust crates listed in [Cargo.toml](Cargo.toml): `windows`, `image`, `rusqlite`, `serde`, `qrcode` and `rqrr`. HTTP uploads use WinHTTP and dates use the Win32 clock, so there is no TLS or date crate in the binary
 
 ## License
 

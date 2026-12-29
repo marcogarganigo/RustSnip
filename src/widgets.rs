@@ -15,7 +15,10 @@ pub const H_CTL: f32 = 32.0;
 /// Small control height for dense rows (footer, chips, compact lists).
 pub const H_SM: f32 = 28.0;
 /// Radius scale in logical px: small (chips, badges), medium (controls),
-/// large (cards, panels, window corners).
+/// large (cards, panels); the window itself uses `WIN_RADIUS` (8) in settings.
+/// One harmonic rule for every rounded shape: each inner level is the outer
+/// radius minus the gap between the two shapes (window 8, card 6 at -2,
+/// control 4 at -2, chip 3 at -1), so nested corners stay concentric.
 pub const R_SM: f32 = 3.0;
 pub const R_MD: f32 = 4.0;
 pub const R_LG: f32 = 6.0;

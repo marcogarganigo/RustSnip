@@ -256,6 +256,55 @@ pub fn unix_secs() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// Local wall-clock time from `GetLocalTime` (no timezone database needed).
+#[derive(Clone, Copy, Debug)]
+pub struct LocalTime {
+    pub year: u16,
+    pub month: u16,
+    pub day: u16,
+    pub hour: u16,
+    pub minute: u16,
+    pub second: u16,
+    pub millis: u16,
+}
+
+impl LocalTime {
+    pub fn now() -> Self {
+        let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+        Self {
+            year: st.wYear,
+            month: st.wMonth,
+            day: st.wDay,
+            hour: st.wHour,
+            minute: st.wMinute,
+            second: st.wSecond,
+            millis: st.wMilliseconds,
+        }
+    }
+}
+
+/// Convert a Unix timestamp (seconds) to a local `YYYY-MM-DD HH:MM` label.
+pub fn format_local_datetime(ts: i64) -> String {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
+    use windows::Win32::System::Time::FileTimeToSystemTime;
+    if ts <= 0 {
+        return String::new();
+    }
+    // 100 ns ticks between 1601-01-01 and 1970-01-01.
+    let ticks = (ts as u64 + 11_644_473_600) * 10_000_000;
+    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let mut local = FILETIME::default();
+    let mut st = SYSTEMTIME::default();
+    unsafe {
+        if FileTimeToLocalFileTime(&ft, &mut local).is_ok() && FileTimeToSystemTime(&local, &mut st).is_ok() {
+            format!("{:04}-{:02}-{:02} {:02}:{:02}", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute)
+        } else {
+            String::new()
+        }
+    }
+}
+
 /// Truncate a string for display, adding an ellipsis when too long.
 pub fn truncate_chars(s: &str, max_chars: usize) -> String {
     if max_chars == 0 {

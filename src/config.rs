@@ -528,7 +528,8 @@ impl Paths {
 
     pub fn log(&self, msg: &str) {
         use std::io::Write;
-        let stamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+        let n = crate::util::LocalTime::now();
+        let stamp = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", n.year, n.month, n.day, n.hour, n.minute, n.second);
         if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&self.log_file) {
             let _ = writeln!(f, "[{stamp}] {msg}");
         }
@@ -536,17 +537,17 @@ impl Paths {
 }
 
 /// Default file name from a pattern, e.g. `RustSnip_{yyyy}-{MM}-{dd}_{HH}-{mm}-{ss}`.
-pub fn render_filename(pattern: &str, now: chrono::DateTime<chrono::Local>, ext: &str, counter: u32) -> String {
+pub fn render_filename(pattern: &str, now: crate::util::LocalTime, ext: &str, counter: u32) -> String {
     let mut s = pattern.to_string();
     let pairs = [
-        ("{yyyy}", now.format("%Y").to_string()),
-        ("{yy}", now.format("%y").to_string()),
-        ("{MM}", now.format("%m").to_string()),
-        ("{dd}", now.format("%d").to_string()),
-        ("{HH}", now.format("%H").to_string()),
-        ("{mm}", now.format("%M").to_string()),
-        ("{ss}", now.format("%S").to_string()),
-        ("{fff}", now.format("%3f").to_string()),
+        ("{yyyy}", format!("{:04}", now.year)),
+        ("{yy}", format!("{:02}", now.year % 100)),
+        ("{MM}", format!("{:02}", now.month)),
+        ("{dd}", format!("{:02}", now.day)),
+        ("{HH}", format!("{:02}", now.hour)),
+        ("{mm}", format!("{:02}", now.minute)),
+        ("{ss}", format!("{:02}", now.second)),
+        ("{fff}", format!("{:03}", now.millis)),
     ];
     for (k, v) in pairs {
         s = s.replace(k, &v);
@@ -562,7 +563,7 @@ pub fn render_filename(pattern: &str, now: chrono::DateTime<chrono::Local>, ext:
 
 /// Pick an unused file path in `dir` using the configured pattern.
 pub fn unique_output_path(dir: &Path, pattern: &str, ext: &str) -> PathBuf {
-    let now = chrono::Local::now();
+    let now = crate::util::LocalTime::now();
     let mut counter = 0;
     loop {
         let name = render_filename(pattern, now, ext, counter);
@@ -603,10 +604,9 @@ mod tests {
 
     #[test]
     fn filename_tokens() {
-        use chrono::TimeZone;
-        let dt = chrono::Local.with_ymd_and_hms(2026, 12, 24, 15, 4, 5).unwrap();
+        let dt = crate::util::LocalTime { year: 2026, month: 12, day: 24, hour: 15, minute: 4, second: 5, millis: 7 };
         assert_eq!(render_filename("QC_{yyyy}{MM}{dd}_{HH}{mm}{ss}", dt, "png", 0), "QC_20261224_150405.png");
-        assert_eq!(render_filename("x", dt, "jpg", 3), "x_3.jpg");
+        assert_eq!(render_filename("x_{yy}_{fff}", dt, "jpg", 3), "x_26_007_3.jpg");
     }
 
     #[test]

@@ -616,7 +616,7 @@ fn draw(c: &mut Canvas, st: &mut ImgState) -> bool {
         let status_col = if st.error.is_some() { theme.warning } else { theme.text_secondary };
         let status_w = (cw - 28.0 * s - 152.0 * s - 16.0 * s - 28.0 * s).max(80.0 * s);
         ui.c.text(&status, Rect::new(28.0 * s, footer_y + 4.0 * s, status_w, 36.0 * s), 12.5 * s, W_REGULAR, status_col, TAlign::Left, TVAlign::Middle, false);
-        if ui.button_icon(Rect::new(cw - 28.0 * s - 152.0 * s, footer_y + 7.0 * s, 152.0 * s, 32.0 * s), Icon::Open, "Open Image…", ButtonKind::Secondary, true) {
+        if ui.button_icon(Rect::new(cw - 28.0 * s - 152.0 * s, footer_y + 7.0 * s, 152.0 * s, 32.0 * s), Icon::FolderOpen, "Open Image…", ButtonKind::Secondary, true) {
             actions.push(ImgAction::Open);
         }
         let _ = TAlign::Left;

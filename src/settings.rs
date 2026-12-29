@@ -134,8 +134,6 @@ struct SettingsState {
     error: Option<String>,
     /// RustSnip logo shown on the About page (decoded once from the embedded 256 px asset).
     logo: image::RgbaImage,
-    /// True when DWM rounds the window corners (Windows 11); false = square frame.
-    rounded: bool,
     /// Last restored window rect (x, y, w, h): target of the restore animation.
     normal_rect: Option<(i32, i32, i32, i32)>,
     zoom_anim: Option<ZoomAnim>,
@@ -174,8 +172,10 @@ const WINBTN_W: f32 = 40.0;
 const WINBTN_H: f32 = 28.0;
 const WINBTN_TOP: f32 = 7.0;
 const WINBTN_RIGHT: f32 = 6.0;
-/// Corner radius of the restored window, in logical pixels (squared brand look).
-const WIN_RADIUS: f32 = 6.0;
+/// Corner radius of the restored window in logical pixels. Outermost step of
+/// the shared radius scale (window 8 -> card 6 -> control 4 -> chip 3): every
+/// rounded shape inside the window uses the next smaller step.
+const WIN_RADIUS: f32 = 8.0;
 /// Sidebar width in logical pixels.
 const SIDEBAR_W: f32 = 204.0;
 /// Footer height in logical pixels.
@@ -221,16 +221,51 @@ fn frame_padding(hwnd: HWND) -> i32 {
     }
 }
 
-/// DWM dark hint + rounded corners on Windows 11. Returns true when the system
-/// honours the rounded-corner preference (Windows 11); false on Windows 10,
-/// where the window keeps a crisp square frame with a 1 px drawn border.
-fn apply_custom_frame(hwnd: HWND, dark: bool) -> bool {
+/// DWM dark hint on every Windows, plus the rounded-corner preference on
+/// Windows 11 (rounded radius 8 px = `WIN_RADIUS`). Windows 10 ignores that
+/// attribute, so there the corners come from `apply_window_region` instead.
+fn apply_custom_frame(hwnd: HWND, dark: bool) {
     unsafe {
-        let pref: u32 = 2; // DWMWCP_ROUND
-        let rounded = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(33), &pref as *const u32 as *const std::ffi::c_void, 4).is_ok();
         let v = windows::Win32::Foundation::BOOL(dark as i32);
         let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(20), &v as *const _ as *const std::ffi::c_void, 4);
-        rounded
+        if crate::platform::is_windows_11() {
+            let pref: u32 = 2; // DWMWCP_ROUND
+            let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(33), &pref as *const u32 as *const std::ffi::c_void, 4);
+        }
+    }
+}
+
+/// Windows 10 only: clip the window to a rounded rectangle with the same
+/// radius DWM uses on Windows 11 (`WIN_RADIUS`). Maximised windows are square
+/// and carry no region. Windows 11 returns here untouched: DWM does the work.
+fn apply_window_region(hwnd: HWND) {
+    unsafe {
+        if crate::platform::is_windows_11() {
+            return;
+        }
+        if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            let _ = SetWindowRgn(hwnd, None, true);
+            return;
+        }
+        let mut r = windows::Win32::Foundation::RECT::default();
+        if GetWindowRect(hwnd, &mut r).is_err() {
+            return;
+        }
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let s = scale_for_window(hwnd).clamp(1.0, 4.0);
+        let rad = ((WIN_RADIUS * s).round() as i32).clamp(1, (w.min(h) / 2).max(1));
+        // CreateRoundRectRgn includes the right/bottom edge, hence the +1.
+        let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, rad * 2, rad * 2);
+        if rgn.0.is_null() {
+            return;
+        }
+        // SetWindowRgn owns the region on success.
+        if SetWindowRgn(hwnd, rgn, true) == 0 {
+            let _ = DeleteObject(rgn);
+        }
     }
 }
 
@@ -474,7 +509,6 @@ pub fn open_settings_tab(tab: Tab) {
             status: String::new(),
             error: None,
             logo,
-            rounded: false,
             normal_rect: Some((r.x, r.y, w, h)),
             zoom_anim: None,
             zoom_busy: false,
@@ -512,7 +546,8 @@ pub fn open_settings_tab(tab: Tab) {
             s_ref.hwnd = hwnd;
             s_ref.surface.set_hwnd(hwnd);
             s_ref.s = scale_for_window(hwnd).clamp(1.0, 4.0);
-            s_ref.rounded = apply_custom_frame(hwnd, s_ref.theme.dark);
+            apply_custom_frame(hwnd, s_ref.theme.dark);
+            apply_window_region(hwnd);
             if s_ref.tab == Tab::History {
                 s_ref.hist.reload();
             }
@@ -986,7 +1021,7 @@ impl SettingsState {
                 app::apply_config_change(theme_changed, hotkeys_changed);
                 self.orig = self.draft.clone();
                 self.theme = app::theme();
-                self.rounded = apply_custom_frame(self.hwnd, self.theme.dark);
+                apply_custom_frame(self.hwnd, self.theme.dark);
                 if let Some(e) = sys_error {
                     self.status = "Saved".into();
                     self.error = Some(e.clone());
@@ -1024,7 +1059,7 @@ impl SettingsState {
         let _ = app::save_config_file(&saved, &self.paths);
         app::apply_config_change(true, false);
         self.theme = app::theme();
-        self.rounded = apply_custom_frame(self.hwnd, self.theme.dark);
+        apply_custom_frame(self.hwnd, self.theme.dark);
     }
 
     // ---- shared widgets ---------------------------------------------------
@@ -1224,7 +1259,7 @@ impl SettingsState {
                 btns.push((Icon::Ocr, "OCR", CompactKind::Ghost));
             }
             btns.push((Icon::Folder, "Reveal", CompactKind::Ghost));
-            btns.push((Icon::Save, "Save as…", CompactKind::Ghost));
+            btns.push((Icon::Download, "Save as…", CompactKind::Ghost));
             btns.push((Icon::Copy, "Copy", CompactKind::Ghost));
             btns.push((Icon::Open, "Open", CompactKind::Primary));
             let mut rx = x + w;
@@ -2235,11 +2270,8 @@ impl SettingsState {
         if ui.button_icon(Rect::new(x, y, 168.0 * s, H_CTL * s), Icon::Coffee, "Buy me a coffee", ButtonKind::Primary, true) {
             let _ = shell_open_path(KOFI_URL);
         }
-        if ui.button_icon(Rect::new(x + 176.0 * s, y, 146.0 * s, H_CTL * s), Icon::ExternalLink, "GitHub repo", ButtonKind::Secondary, true) {
+        if ui.button_icon(Rect::new(x + 176.0 * s, y, 146.0 * s, H_CTL * s), Icon::GitHub, "GitHub repo", ButtonKind::Secondary, true) {
             let _ = shell_open_path(REPO_URL);
-        }
-        if ui.button(Rect::new(x + 330.0 * s, y, 188.0 * s, H_CTL * s), "ko-fi.com/N4N11JMHWH", ButtonKind::Ghost, true) {
-            let _ = shell_open_path(KOFI_URL);
         }
         y += H_CTL * s + 18.0 * s;
 
@@ -2262,10 +2294,10 @@ impl SettingsState {
             y += 24.0 * s;
         }
         y += 10.0 * s;
-        if ui.button_icon(Rect::new(x, y, 140.0 * s, H_CTL * s), Icon::Settings, "Config folder", ButtonKind::Secondary, true) {
+        if ui.button_icon(Rect::new(x, y, 140.0 * s, H_CTL * s), Icon::Folder, "Config folder", ButtonKind::Secondary, true) {
             let _ = reveal_in_explorer(&self.paths.config_file);
         }
-        if ui.button_icon(Rect::new(x + 148.0 * s, y, 120.0 * s, H_CTL * s), Icon::Folder, "Captures", ButtonKind::Secondary, true) {
+        if ui.button_icon(Rect::new(x + 148.0 * s, y, 120.0 * s, H_CTL * s), Icon::FolderOpen, "Captures", ButtonKind::Secondary, true) {
             let dir = self.paths.effective_save_dir(&self.draft);
             let _ = std::fs::create_dir_all(&dir);
             let _ = shell_open_path(&dir.to_string_lossy());
@@ -2278,9 +2310,7 @@ impl SettingsState {
 }
 
 fn format_date(ts: i64) -> String {
-    chrono::DateTime::from_timestamp(ts, 0)
-        .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
-        .unwrap_or_default()
+    crate::util::format_local_datetime(ts)
 }
 
 fn kind_icon(kind: &str) -> Icon {
@@ -2725,15 +2755,11 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) {
             st.apply();
         }
         ui.draw_tooltip();
-        // ---- outer window frame: 1 px hairline; rounded only where DWM rounds the window ----
+        // ---- outer window frame: 1 px hairline following the window radius ----
         if !zoomed {
             let full = Rect::new(0.0, 0.0, cw, ch);
             let col = if theme.dark { Color::new(1.0, 1.0, 1.0, 0.10) } else { Color::new(0.0, 0.0, 0.0, 0.12) };
-            if st.rounded {
-                ui.c.stroke_round(full.inset(0.5), (WIN_RADIUS - 0.5) * s, col, 1.0);
-            } else {
-                ui.c.stroke_rect(full.inset(0.5), col, 1.0);
-            }
+            ui.c.stroke_round(full.inset(0.5), (WIN_RADIUS - 0.5) * s, col, 1.0);
         }
     }
     st.cursor_kind = input.cursor;
@@ -2856,6 +2882,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         WM_SIZE => {
             if let Some(st) = state(hwnd) {
                 st.s = scale_for_window(hwnd).clamp(1.0, 4.0);
+                apply_window_region(hwnd);
                 if st.zoom_anim.is_none() && !st.zoom_busy {
                     remember_normal_rect(hwnd);
                 }
@@ -3006,7 +3033,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         WM_APP_REFRESH => {
             if let Some(st) = state(hwnd) {
                 st.theme = app::theme();
-                st.rounded = apply_custom_frame(hwnd, st.theme.dark);
+                apply_custom_frame(hwnd, st.theme.dark);
                 let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)

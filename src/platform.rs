@@ -447,6 +447,35 @@ const PS_VALUE: &str = "PrintScreenKeyForSnippingEnabled";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_VALUE: &str = "RustSnip";
 
+/// True on Windows 11 (build 22000 and up), where DWM rounds top-level window
+/// corners itself. Windows 10 has no such API and uses a clipped region.
+pub fn is_windows_11() -> bool {
+    use std::sync::OnceLock;
+    static IS_11: OnceLock<bool> = OnceLock::new();
+    *IS_11.get_or_init(|| {
+        let key = wide("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+        let val = wide("CurrentBuildNumber");
+        let mut buf = [0u16; 32];
+        let mut size = (buf.len() * 2) as u32;
+        let st = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                PCWSTR(key.as_ptr()),
+                PCWSTR(val.as_ptr()),
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr() as *mut c_void),
+                Some(&mut size),
+            )
+        };
+        if st != ERROR_SUCCESS {
+            return false;
+        }
+        let n = (size as usize / 2).saturating_sub(1).min(buf.len());
+        String::from_utf16_lossy(&buf[..n]).trim().parse::<u32>().map(|b| b >= 22000).unwrap_or(false)
+    })
+}
+
 /// True when Windows opens its own screen-capture tool on the Print Screen key
 /// (the "Use the Print screen key to open screen capture" switch in Windows
 /// Settings). When the value is missing Windows uses its default, which is on.

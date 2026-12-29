@@ -1059,7 +1059,7 @@ fn draw(c: &mut Canvas, st: &mut VtState) {
         let btn_y = prev.bottom() + 12.0 * s;
         let has_video = st.probe.is_some();
         let enabled_open = st.busy.is_none();
-        if ui.button_icon(Rect::new(prev.x, btn_y, 190.0 * s, 36.0 * s), Icon::Open, "Open video…", ButtonKind::Primary, enabled_open) {
+        if ui.button_icon(Rect::new(prev.x, btn_y, 190.0 * s, 36.0 * s), Icon::FolderOpen, "Open video…", ButtonKind::Primary, enabled_open) {
             st.open_dialog();
         }
         if ui.button_icon(Rect::new(prev.x + 200.0 * s, btn_y, 192.0 * s, 36.0 * s), Icon::Play, "Play original", ButtonKind::Secondary, has_video && enabled_open) {

@@ -76,6 +76,9 @@ pub enum Icon {
     Coffee,
     Heart,
     ExternalLink,
+    Download,
+    FolderOpen,
+    GitHub,
 }
 
 mod lucide {
@@ -104,7 +107,7 @@ pub fn draw_icon(c: &mut Canvas, icon: Icon, rect: Rect, color: Color, weight: f
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 66] = [
+    const ALL: [Icon; 69] = [
         Icon::Region, Icon::Freeform, Icon::MultiRegion, Icon::Window, Icon::Monitor, Icon::Fullscreen, Icon::Scroll,
         Icon::Record, Icon::Gif, Icon::Clock, Icon::Ocr, Icon::Qr, Icon::ColorPicker, Icon::Ruler, Icon::Settings,
         Icon::Close, Icon::More, Icon::Arrow, Icon::Rectangle, Icon::Ellipse, Icon::Pen, Icon::Highlighter, Icon::Text,
@@ -113,7 +116,7 @@ mod tests {
         Icon::Speaker, Icon::Plus, Icon::Minus, Icon::ChevronLeft, Icon::ChevronRight, Icon::ChevronDown, Icon::ChevronUp,
         Icon::Search, Icon::History, Icon::Image, Icon::Video, Icon::Crop, Icon::RotateLeft, Icon::RotateRight, Icon::FlipH,
         Icon::FlipV, Icon::Wand, Icon::Resize, Icon::Info, Icon::Warning, Icon::Workflow, Icon::Pointer,
-        Icon::Coffee, Icon::Heart, Icon::ExternalLink,
+        Icon::Coffee, Icon::Heart, Icon::ExternalLink, Icon::Download, Icon::FolderOpen, Icon::GitHub,
     ];
 
     #[test]
