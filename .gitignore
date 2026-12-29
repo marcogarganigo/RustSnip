@@ -1,0 +1,25 @@
+# Rust build output
+/target/
+**/*.rs.bk
+*.pdb
+
+# Cargo lockfile is committed on purpose (this is a binary crate)
+
+# Project-local data (portable mode)
+RustSnipData/
+portable.flag
+rustsnip.portable
+*.log
+
+# Local scratch and build drops
+/docs/snapshots/
+/dist/
+*.tmp
+
+# Editors and OS files
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini

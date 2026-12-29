@@ -1,0 +1,179 @@
+<p align="center">
+  <img src="assets/banner.png" alt="RustSnip" width="760">
+</p>
+
+<h3 align="center">A fast, native screen capture suite for Windows — written in Rust, with no web runtime.</h3>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-D66A35?style=flat-square" alt="License: MIT"></a>
+  <a href="#getting-started"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?style=flat-square" alt="Platform: Windows 10 | 11"></a>
+  <img src="https://img.shields.io/badge/rust-1.80%2B-DEA584?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.80+">
+  <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat-square" alt="PRs welcome"></a>
+</p>
+
+RustSnip is a ShareX-style capture tool built directly on Win32, Direct2D, DirectWrite, DXGI, Media Foundation and WASAPI. It captures, annotates, records, recognizes text, reads QR codes and uploads — from a single small executable.
+
+## Why RustSnip
+
+- **Native, not wrapped.** The whole interface is drawn with Direct2D and DirectWrite. There is no Electron, no WebView and no browser engine in the process.
+- **One small executable.** No installer, no runtime, no background services. Build it, run it, pin it to the taskbar.
+- **Copy-first by default.** In the capture overlay, `Enter` copies the snip to the clipboard, `Ctrl+S` saves it to a file and `Esc` cancels. Saving and uploading are opt-in.
+- **Private by design.** No telemetry and no network traffic unless you configure an upload destination yourself. OCR runs offline with the OCR engine built into Windows.
+- **Keyboard driven.** Global hotkeys for every capture mode, recording, OCR, QR scanning, the color picker and the history window.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/screenshots/history.png" alt="RustSnip History window with a thumbnail grid of captures" width="440"><br><sub><b>History</b> — grid and list views, search, filters and quick actions</sub></td>
+    <td align="center"><img src="docs/screenshots/annotate.png" alt="RustSnip region capture overlay with annotation tools" width="440"><br><sub><b>Capture and annotate</b> — select a region, mark it up, then copy or save</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/screenshots/image-tools.png" alt="RustSnip Image tools window" width="440"><br><sub><b>Image tools</b> — resize, rotate, flip, effects and format export</sub></td>
+    <td align="center"><img src="docs/screenshots/settings.png" alt="RustSnip Settings window" width="440"><br><sub><b>Settings</b> — themes, capture defaults, recording, hotkeys and uploads</sub></td>
+  </tr>
+</table>
+
+## Features
+
+### Capture
+- Region, window, monitor and fullscreen capture
+- Freeform (lasso) and multi-region capture
+- Capture the last region again with one hotkey
+- Scrolling capture that stitches long pages and lists
+- Delayed capture for menus and hover states
+- Optional magnifier and pixel color readout while selecting
+
+### Annotate before you share
+- Rectangle, ellipse, arrow, pen and highlighter
+- Text labels and numbered step markers
+- Blur, pixelate and solid redact for sensitive details
+- Undo and redo, adjustable color and stroke width
+- Copy-first flow: `Enter` copies, `Ctrl+S` saves, `Esc` cancels
+
+### Tools
+- **Pin to screen** — keep screenshots on top of other windows; drag to move, wheel to zoom
+- **OCR** — extract text from a screen region with the offline Windows OCR engine
+- **QR codes** — scan a QR code from the screen or generate your own
+- **Color picker** and **screen ruler**
+- **Image tools** — open, resize, rotate, flip, apply effects, pick the output format and quality, then copy or save as
+- **Video tools** — preview, trim and convert MP4 files (H.264/AAC) and export GIFs from a time range
+
+### Recording
+- Record a screen region to MP4 (H.264/AAC through Media Foundation, hardware encoding preferred)
+- System audio through WASAPI loopback, with optional microphone capture and mixing
+- GIF recording of a region
+- Floating recorder bar with pause and stop controls
+
+### History
+- Every capture is indexed in a local SQLite database
+- Thumbnail grid and compact list views, modeled on a file manager
+- Search by name and filter by type; newest captures come first
+- Open, copy, save as, reveal in Explorer, run OCR or delete straight from History
+
+### Uploads and workflows
+- Upload destinations: local or network folder, Imgur (your own client ID), or any HTTP endpoint with custom method, field, headers and response parsing
+- Workflows chain tasks such as copy, save, upload, copy URL, pin, OCR, QR scan and notifications — each with its own global hotkey
+
+### Look and feel
+- Four themes: Dark (default), Light, Mocha (Catppuccin palette) and System
+- Custom rounded window frame, flat layout and Lucide icons throughout
+- System tray icon with a quick-action menu; the app runs with a single instance
+
+## Hotkeys
+
+These are the default global hotkeys. Every one of them can be changed in **Settings → Hotkeys**.
+
+| Action | Default hotkey |
+| --- | --- |
+| Region capture | `Print Screen` |
+| Window capture | `Alt + Print Screen` |
+| Fullscreen capture | `Ctrl + Print Screen` |
+| Last region capture | `Shift + Print Screen` |
+| Scrolling capture | `Ctrl + Shift + S` |
+| Record MP4 (region) | `Ctrl + Shift + R` |
+| Record GIF (region) | `Ctrl + Shift + G` |
+| Color picker | `Ctrl + Shift + C` |
+| OCR from region | `Ctrl + Shift + O` |
+| Scan QR code from screen | `Ctrl + Shift + Q` |
+| History | `Ctrl + Shift + H` |
+
+In the capture overlay: `Enter` copies, `Ctrl+S` saves, `Esc` cancels.
+
+## Getting started
+
+### Requirements
+
+- Windows 10 (version 1809 or newer) or Windows 11
+- [Rust](https://rustup.rs) 1.80 or newer with the MSVC toolchain
+- Visual Studio Build Tools with the "Desktop development with C++" workload (for the linker and Windows SDK)
+
+### Build from source
+
+```powershell
+git clone https://github.com/marcogarganigo/RustSnip.git
+cd RustSnip
+cargo build --release
+```
+
+The executable is written to `target\release\rustsnip.exe`. There are no prebuilt binaries yet — build from source for now.
+
+### Run
+
+Double-click `rustsnip.exe`. RustSnip starts in the system tray and registers its global hotkeys. Click the tray icon for the menu, or press `Ctrl + Shift + H` to open History.
+
+### Portable mode
+
+Pass `--portable` (or create an empty file named `portable.flag` next to the executable) to keep everything in a `RustSnipData` folder beside the exe:
+
+```powershell
+rustsnip.exe --portable
+```
+
+### Where data is stored
+
+| Mode | Config and history | Captures (default) |
+| --- | --- | --- |
+| Installed | `%LOCALAPPDATA%\RustSnip` (`config.json`, `history.db`, `rustsnip.log`) | `%USERPROFILE%\Pictures\RustSnip` |
+| Portable | `RustSnipData` next to the exe | `RustSnipData\Captures` |
+
+You can change the save folder, the file name pattern (`RustSnip_{yyyy}-{MM}-{dd}_{HH}-{mm}-{ss}` by default) and the image format in **Settings → General**.
+
+### Command-line flags
+
+A second launch forwards its arguments to the running instance. Useful flags:
+
+| Flag | Action |
+| --- | --- |
+| `--settings`, `--history` | Open the Settings or History window |
+| `--capture` / `--region`, `--window`, `--monitor`, `--fullscreen`, `--freeform`, `--multi`, `--scroll`, `--last-region`, `--delayed` | Start a capture |
+| `--record-mp4`, `--record-gif` | Start a screen recording |
+| `--ocr`, `--qr-scan`, `--qr`, `--color`, `--ruler` | Open a tool |
+| `--image-tools`, `--video-tools` | Open the Image or Video tools window |
+| `--workflow <n>` | Run the n-th workflow (0-based) |
+| `--open-folder` | Open the captures folder |
+| `--portable` | Use portable mode |
+
+## Support RustSnip
+
+RustSnip is free and open source. If it saves you time, you can buy me a coffee:
+
+<p align="center">
+  <a href='https://ko-fi.com/N4N11JMHWH' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi1.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
+</p>
+
+Ko-fi: [ko-fi.com/N4N11JMHWH](https://ko-fi.com/N4N11JMHWH)
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first — it explains how to build, test and submit changes.
+
+## Credits
+
+- Icons: [Lucide](https://lucide.dev) (ISC License)
+- Color palette: [Catppuccin Mocha](https://catppuccin.com) for the optional Mocha theme
+- Built with the Rust crates listed in [Cargo.toml](Cargo.toml), including `windows`, `image`, `rusqlite`, `serde`, `qrcode`, `rqrr`, `ureq` and `chrono`
+
+## License
+
+RustSnip is released under the [MIT License](LICENSE). © 2026 Marco Garganigo
