@@ -4,7 +4,7 @@ Measured on the same PC, with the same probe scripts.
 
 - **Machine:** Windows 10 (build 19045), 16 logical CPUs, 1920 × 1080 desktop at 100% scale
 - **Date:** 2026-12-30 (size, speed, memory, idle CPU, exit behaviour); 2026-12-29 (OCR accuracy)
-- **RustSnip:** release build (`cargo build --release`, `opt-level = "s"`, fat LTO, stripped, abort on panic), single `rustsnip.exe`, 3,858,944 bytes (3.68 MiB)
+- **RustSnip:** release build (`cargo build --release`, `opt-level = "s"`, fat LTO, stripped, abort on panic), single `rustsnip.exe`, 3,847,680 bytes (3.67 MiB)
 - **Windows Snipping Tool:** `C:\Windows\System32\SnippingTool.exe`, version 10.0.19041.4522, 3,371,520 bytes (3.22 MiB)
 - **Windows Snip & Sketch:** `ms-screenclip:` / `ms-screensketch:` protocol → `ScreenClippingHost.exe` (package `Microsoft.ScreenSketch` 10.2008.3001.0, 3,851,942 bytes, 181 files)
 - **Competitors (download packages, not installed):** Greenshot 1.3.328 portable zip, ShareX 22.5.0 portable x64 zip, Lightshot `setup-lightshot.exe` 2.1.0.16
@@ -13,7 +13,7 @@ Measured on the same PC, with the same probe scripts.
 
 | App | Download | Unpacked on disk | Files | Runtime needed |
 | --- | ---: | ---: | ---: | --- |
-| **RustSnip** (portable build) | 1.91 MiB (v0.1.0 zip) | 3.68 MiB (3.64 MiB in the published zip) | 4 | None |
+| **RustSnip** (portable build) | 1.91 MiB (v0.1.0 zip) | 3.67 MiB (3.64 MiB in the published zip) | 4 | None |
 | Snipping Tool (Win10) | 3.22 MiB | 3.22 MiB | 1 exe | .NET Framework / WPF (ships with Windows) |
 | Snip & Sketch | 3.67 MiB | 3.67 MiB | 181 | UWP / WinRT (ships with Windows) |
 | Greenshot 1.3.328 (portable zip) | 3.84 MiB | 9.41 MiB | 285 | .NET Framework 4.6+ |
@@ -22,14 +22,14 @@ Measured on the same PC, with the same probe scripts.
 
 Notes:
 
-- RustSnip went from **6.61 MiB to 3.64 MiB (−45%)** in the 2026-12-29 round. Two direct dependencies (`ureq` with rustls/ring, and `chrono`) were replaced by the Windows APIs built into the OS (WinHTTP and `GetLocalTime`), and the dependency tree dropped from **150 to 82 crates**. The release profile is size-first (`opt-level = "s"`): startup, overlay and OCR timings are the same as the `-O3` build. The 2026-12-30 rounds added the Lucide grid, refresh and log icons, the idle-memory release, the custom capture cursor, Win+Shift+S takeover, window capture of RustSnip's own windows, video history thumbnails and the record picker (window / full screen / region, with the click-through record outline and window follow): the current source build is 3,858,944 bytes (**3.68 MiB**), 39.0 KB more than the published v0.1.0 build (3,819,008 bytes, 3.64 MiB).
-- The RustSnip download from the [releases page](https://github.com/marcogarganigo/RustSnip/releases/latest) is the v0.1.0 zip (1.91 MiB) holding `rustsnip.exe` (3.64 MiB), `portable.flag`, `LICENSE` and `README.txt`. The next release will refresh the zip with the current 3.68 MiB build. Excluding the installer, RustSnip is the smallest package that runs on its own: 2.6× smaller than Greenshot unpacked (9.41 MiB) and 142× smaller than ShareX unpacked (516.7 MiB).
+- RustSnip went from **6.61 MiB to 3.64 MiB (−45%)** in the 2026-12-29 round. Two direct dependencies (`ureq` with rustls/ring, and `chrono`) were replaced by the Windows APIs built into the OS (WinHTTP and `GetLocalTime`), and the dependency tree dropped from **150 to 82 crates**. The release profile is size-first (`opt-level = "s"`): startup, overlay and OCR timings are the same as the `-O3` build. The 2026-12-30 rounds added the Lucide grid, refresh and log icons, the idle-memory release, the custom capture cursor, Win+Shift+S takeover, window capture of RustSnip's own windows, video history thumbnails and the Record menu in the top capture bar (window / full screen / region / default region, with the click-through record outline and window follow): the current source build is 3,847,680 bytes (**3.67 MiB**), 28.0 KB more than the published v0.1.0 build (3,819,008 bytes, 3.64 MiB).
+- The RustSnip download from the [releases page](https://github.com/marcogarganigo/RustSnip/releases/latest) is the v0.1.0 zip (1.91 MiB) holding `rustsnip.exe` (3.64 MiB), `portable.flag`, `LICENSE` and `README.txt`. The next release will refresh the zip with the current 3.67 MiB build. Excluding the installer, RustSnip is the smallest package that runs on its own: 2.6× smaller than Greenshot unpacked (9.41 MiB) and 142× smaller than ShareX unpacked (516.7 MiB).
 - Snipping Tool is 0.46 MiB smaller, but it is one part of a much larger shared stack (.NET Framework, WPF, XAML) that ships with Windows. Lightshot is an installer and was not installed on the test machine.
 - ShareX is tiny only as an exe (`ShareX.exe` is 131,840 bytes); the portable package it needs is 516.7 MiB once unpacked, 160.5 MiB of that being the bundled ffmpeg.
 
 ## Speed and memory
 
-Probe method: the script starts the app, waits for its first visible top-level window, reads working set and private bytes after 3 s, then samples CPU for 3 s. Every cell is the median of 3 runs (range in brackets), measured on 2026-12-30 on the machine listed above. RustSnip's tool-window time starts a fresh process (`rustsnip.exe --qr`) and ends when its first window is visible; RustSnip's overlay time starts when the capture command (`CMD_REGION`) reaches the tray process and ends when the fullscreen overlay window is visible with the live 1920 × 1080 capture; the Windows tools are not resident, so their numbers include process start. The RustSnip rows were re-measured after the native-frame window rework, the render/capture optimisations and the record picker round (window / full screen / region, on-screen record outline).
+Probe method: the script starts the app, waits for its first visible top-level window, reads working set and private bytes after 3 s, then samples CPU for 3 s. Every cell is the median of 3 runs (range in brackets), measured on 2026-12-30 on the machine listed above. RustSnip's tool-window time starts a fresh process (`rustsnip.exe --qr`) and ends when its first window is visible; RustSnip's overlay time starts when the capture command (`CMD_REGION`) reaches the tray process and ends when the fullscreen overlay window is visible with the live 1920 × 1080 capture; the Windows tools are not resident, so their numbers include process start. The RustSnip rows were re-measured after the native-frame window rework and the render/capture optimisations; the recording round that followed (window / full screen / region / default region, on-screen record outline, Record menu in the top bar) does not touch the startup probe or the overlay appearance path, so only the exe size was updated for the current build.
 
 | Scenario | First visible window / ready | Working set | Private bytes | Idle CPU |
 | --- | ---: | ---: | ---: | ---: |
@@ -102,7 +102,7 @@ The 4K fixture still loses points on the punctuation-symbol row (carets, undersc
 | Copy first, save on demand (`Enter` / `Ctrl+S`) | Yes | Save dialog | Save / copy | Yes | Yes |
 | History: SQLite index, grid and list, search, filters | Yes | No | Recent snips gallery | No | Task-based history (no SQLite gallery) |
 | MP4 recording with system audio, mic, hardware encoder | Yes | No | No | No | Yes |
-| Recording picker: window (live list), full screen or region | Yes | No | No | No | Yes |
+| Record menu in the top bar: window, full screen, region or default region | Yes | No | No | No | Yes |
 | On-screen record outline, window follow while recording | Yes | No | No | No | No |
 | GIF recording | Yes | No | No | No | Yes |
 | OCR (offline Windows engine) | Yes | No | Win11 only | No | Yes |
@@ -122,7 +122,7 @@ Competitor rows come from their documentation and default feature sets; only siz
 
 ## Verdict
 
-- **Size:** RustSnip is **3.68 MiB in one exe** (3.64 MiB in the published v0.1.0 zip), down from 6.61 MiB (−45%) and 82 crates in the tree. It is smaller than Greenshot (9.41 MiB unpacked) and ShareX (516.7 MiB unpacked), and close to the Snipping Tool (3.22 MiB) and Snip & Sketch (3.67 MiB), which both rely on shared Windows frameworks. Lightshot's 2.66 MiB is an installer only.
+- **Size:** RustSnip is **3.67 MiB in one exe** (3.64 MiB in the published v0.1.0 zip), down from 6.61 MiB (−45%) and 82 crates in the tree. It is smaller than Greenshot (9.41 MiB unpacked) and ShareX (516.7 MiB unpacked), and close to the Snipping Tool (3.22 MiB) and Snip & Sketch (3.67 MiB), which both rely on shared Windows frameworks. Lightshot's 2.66 MiB is an installer only.
 - **Startup:** a RustSnip tool window is visible in **28.4 ms** against **108.2 ms** for the Snipping Tool toolbar and **433.6 ms** for the Snip & Sketch editor. The fullscreen overlay with a live capture is ready in **213.1 ms**, against **400.0 ms** for the Snipping Tool `/clip` overlay and **253.4 ms** for the Snip & Sketch overlay host process.
 - **Memory:** idle RustSnip keeps **0.29 MiB** resident (**2.07 MiB** private), far less than the Snipping Tool toolbar (**19.08 MiB** working set, **3.93 MiB** private), and returns to **1.46 MiB** after the last window closes. With a 1080p capture overlay open it uses **60.92 MiB** working set, less than the Snip & Sketch overlay host (**75.32 MiB**); the Snipping Tool is lighter still at **19.10 MiB**, with no recorder, OCR or history in the same process. After closing, both Windows tools exit and release everything; RustSnip stays in the tray for the next capture.
 - **CPU at rest:** **0.00%** in every RustSnip state and in both Windows tools.

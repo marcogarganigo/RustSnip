@@ -547,8 +547,8 @@ pub fn handle_menu_command(id: usize) {
             let d = cfg().capture_delay_ms.max(500);
             schedule_capture(StartMode::Region, None, d)
         }
-        CMD_REC_MP4 => crate::recording::open_recorder_picker(false),
-        CMD_REC_GIF => crate::recording::open_recorder_picker(true),
+        CMD_REC_MP4 => schedule_capture(StartMode::RecordMp4, None, 0),
+        CMD_REC_GIF => schedule_capture(StartMode::RecordGif, None, 0),
         CMD_OCR => schedule_capture(StartMode::Ocr, None, 0),
         CMD_QR_SCAN => schedule_capture(StartMode::QrScan, None, 0),
         CMD_QR_GEN => crate::qr_ui::open_qr_generator(),
@@ -577,8 +577,8 @@ pub fn invoke_hotkey_action(action: HotkeyAction) {
         HotkeyAction::Fullscreen => schedule_capture(StartMode::Fullscreen, None, 0),
         HotkeyAction::LastRegion => schedule_capture(StartMode::LastRegion, None, 0),
         HotkeyAction::Scrolling => schedule_capture(StartMode::Scrolling, None, 0),
-        HotkeyAction::RecordMp4 => crate::recording::open_recorder_picker(false),
-        HotkeyAction::RecordGif => crate::recording::open_recorder_picker(true),
+        HotkeyAction::RecordMp4 => schedule_capture(StartMode::RecordMp4, None, 0),
+        HotkeyAction::RecordGif => schedule_capture(StartMode::RecordGif, None, 0),
         HotkeyAction::ColorPicker => schedule_capture(StartMode::ColorPicker, None, 0),
         HotkeyAction::Ocr => schedule_capture(StartMode::Ocr, None, 0),
         HotkeyAction::QrScan => schedule_capture(StartMode::QrScan, None, 0),

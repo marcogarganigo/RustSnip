@@ -132,6 +132,10 @@ impl ToolMode {
         matches!(self, ToolMode::ColorPicker | ToolMode::Ruler)
     }
 
+    fn is_record(self) -> bool {
+        matches!(self, ToolMode::RecordMp4 | ToolMode::RecordGif)
+    }
+
     /// Cursor shown while picking the target. Window and monitor picking click
     /// on a whole window, so they keep the plain arrow; region-style picks use
     /// the thin capture crosshair.
@@ -191,12 +195,30 @@ enum CtxAction {
     Close,
 }
 
+/// Target flavor while the overlay is in a record mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecordPick {
+    Window,
+    Screen,
+    Region,
+}
+
+/// Entries of the Record dropdown menu hung from the top-bar Record button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecordMenuItem {
+    Window,
+    Screen,
+    Region,
+    DefaultRegion,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Hit {
     Top(TopAction),
     Ctx(CtxAction),
     Swatch(u8),
     Width(u8),
+    RecordItem(RecordMenuItem),
 }
 
 #[derive(Clone, Debug)]
@@ -204,6 +226,21 @@ struct BarItem {
     rect: Rect,
     hit: Hit,
     sep_after: bool,
+}
+
+struct RecordMenuRow {
+    rect: Rect,
+    item: RecordMenuItem,
+    icon: Icon,
+    title: &'static str,
+    sub: String,
+}
+
+struct RecordMenuLayout {
+    rect: Rect,
+    header: Rect,
+    gif: bool,
+    rows: Vec<RecordMenuRow>,
 }
 
 #[derive(Default)]
@@ -216,6 +253,7 @@ struct BarLayout {
     option_items: Vec<BarItem>,
     option_label: Option<(Rect, &'static str)>,
     multi_label: Option<(Rect, String)>,
+    record_menu: Option<RecordMenuLayout>,
 }
 
 #[derive(Clone, Debug)]
@@ -296,7 +334,7 @@ struct ResizeDrag {
 
 #[derive(Clone, Debug)]
 enum AfterClose {
-    Recording { rect: IntRect, gif: bool },
+    Recording { target: crate::recording::RecordTarget, gif: bool },
     Scrolling { rect: IntRect, tasks: Option<Tasks>, dest: String },
     History,
     Settings,
@@ -354,6 +392,12 @@ struct OverlayState {
     ruler_dragging: bool,
     color_history: Vec<Color>,
     after_close: Option<AfterClose>,
+    /// Open Record dropdown: Some(true) for GIF, Some(false) for MP4.
+    record_menu: Option<bool>,
+    /// Target flavor while in a record mode.
+    record_pick: RecordPick,
+    /// Last recorded region (virtual-screen coords) for the Default region item.
+    record_default: Option<IntRect>,
 }
 
 // ---- palette / style -------------------------------------------------------
@@ -569,6 +613,16 @@ pub fn show_overlay(mode: StartMode, auto: Option<AutoRun>) {
     let stage = if tm.is_utility() { Stage::Utility } else { Stage::Selecting };
     let hover_window = if tm == ToolMode::Window { window_at_point(cx, cy) } else { None };
     let hover_monitor = if tm == ToolMode::Monitor { Some(mon.clone()) } else { None };
+    // A record start opens the bar with its Record dropdown already down.
+    let record_menu = if tm.is_record() { Some(tm == ToolMode::RecordGif) } else { None };
+    let record_default = cfg.last_region.and_then(|r| {
+        let r = r.intersect(&vs);
+        if r.w >= 16 && r.h >= 16 {
+            Some(r)
+        } else {
+            None
+        }
+    });
     let mut st = Box::new(OverlayState {
         hwnd: null_hwnd(),
         surface: Surface::new(null_hwnd()),
@@ -610,6 +664,9 @@ pub fn show_overlay(mode: StartMode, auto: Option<AutoRun>) {
         ruler_dragging: false,
         color_history,
         after_close: None,
+        record_menu,
+        record_pick: RecordPick::Region,
+        record_default,
     });
     if tm == ToolMode::Fullscreen {
         let full = view_rect(vs);
@@ -694,7 +751,7 @@ fn lparam_point(lparam: LPARAM) -> Point {
 
 fn run_after_close(a: AfterClose) {
     match a {
-        AfterClose::Recording { rect, gif } => crate::recording::start_recording(crate::recording::RecordTarget::region(rect), gif),
+        AfterClose::Recording { target, gif } => crate::recording::start_recording(target, gif),
         AfterClose::Scrolling { rect, tasks, dest } => crate::scrolling::start_scrolling_with(rect, tasks, dest),
         AfterClose::History => crate::history::open_history(),
         AfterClose::Settings => crate::settings::open_settings(),
@@ -894,11 +951,33 @@ impl OverlayState {
         self.text_edit.as_ref().map(|t| t.text.chars().count() >= 240).unwrap_or(false)
     }
 
+    fn picking_window(&self) -> bool {
+        self.mode == ToolMode::Window || (self.mode.is_record() && self.record_pick == RecordPick::Window)
+    }
+
+    fn picking_monitor(&self) -> bool {
+        self.mode == ToolMode::Monitor || (self.mode.is_record() && self.record_pick == RecordPick::Screen)
+    }
+
+    fn current_hint(&self) -> &'static str {
+        if self.stage == Stage::Selecting && self.record_menu.is_some() {
+            return "Choose what to record  ·  Esc";
+        }
+        if self.stage == Stage::Selecting && self.mode.is_record() {
+            return match self.record_pick {
+                RecordPick::Window => "Click a window to record  ·  Esc",
+                RecordPick::Screen => "Click a screen to record  ·  Esc",
+                RecordPick::Region => "Drag to select the area to record  ·  Esc",
+            };
+        }
+        hint_for_mode(self.mode)
+    }
+
     fn refresh_hover(&mut self) {
-        if self.stage == Stage::Selecting && self.mode == ToolMode::Window {
+        if self.stage == Stage::Selecting && self.picking_window() {
             let vp = self.virtual_point(self.cursor);
             self.hover_window = window_at_point(vp.x.round() as i32, vp.y.round() as i32);
-        } else if self.stage == Stage::Selecting && self.mode == ToolMode::Monitor {
+        } else if self.stage == Stage::Selecting && self.picking_monitor() {
             let vp = self.virtual_point(self.cursor);
             self.hover_monitor = monitor_from_point(vp.x.round() as i32, vp.y.round() as i32);
         }
@@ -915,7 +994,11 @@ impl OverlayState {
             return;
         }
         if self.stage == Stage::Selecting {
-            self.cursor_kind = self.mode.selecting_cursor();
+            self.cursor_kind = if self.picking_window() || self.picking_monitor() {
+                CursorKind::Arrow
+            } else {
+                self.mode.selecting_cursor()
+            };
             return;
         }
         if self.drawing.is_some() {
@@ -1193,6 +1276,36 @@ impl OverlayState {
         }
 
         if self.stage == Stage::Selecting {
+            if self.record_menu.is_some() {
+                // A click outside the dropdown closes it and does nothing else.
+                self.record_menu = None;
+                self.refresh_cursor_kind();
+                let _ = InvalidateRect(self.hwnd, None, false);
+                return false;
+            }
+            if self.mode.is_record() && self.record_pick != RecordPick::Region {
+                let gif = self.mode == ToolMode::RecordGif;
+                let vp = self.virtual_point(self.cursor);
+                let (sx, sy) = (vp.x.round() as i32, vp.y.round() as i32);
+                if self.record_pick == RecordPick::Window {
+                    if let Some(w) = window_at_point(sx, sy) {
+                        if w.rect.w >= 16 && w.rect.h >= 16 {
+                            self.after_close = Some(AfterClose::Recording {
+                                target: crate::recording::RecordTarget::window(w.hwnd, w.rect),
+                                gif,
+                            });
+                            return true;
+                        }
+                    }
+                } else if let Some(m) = monitor_from_point(sx, sy) {
+                    self.after_close = Some(AfterClose::Recording {
+                        target: crate::recording::RecordTarget::screen(m.rect),
+                        gif,
+                    });
+                    return true;
+                }
+                return false;
+            }
             match self.mode {
                 ToolMode::Window => {
                     let vp = self.virtual_point(self.cursor);
@@ -1606,6 +1719,13 @@ impl OverlayState {
 
         // Selecting stage
         if vk == VK_ESCAPE.0 as u32 {
+            if self.record_menu.is_some() {
+                // Esc closes the dropdown first, then a second Esc closes the overlay.
+                self.record_menu = None;
+                self.refresh_cursor_kind();
+                let _ = InvalidateRect(self.hwnd, None, false);
+                return false;
+            }
             return true;
         }
         if ctrl {
@@ -1628,7 +1748,7 @@ impl OverlayState {
             _ => None,
         };
         if let Some(t) = target {
-            return self.switch_mode(t);
+            return self.execute_top(TopAction::Mode(t));
         }
         false
     }
@@ -1718,11 +1838,14 @@ impl OverlayState {
             }
             ToolMode::RecordMp4 => {
                 let v = self.virtual_rect(r);
-                // Remembered as the picker's "Default region" for the next recording.
+                // Remembered as "Default region" for the next recording.
                 update_config(|cfg| {
                     cfg.last_region = Some(v);
                 });
-                self.after_close = Some(AfterClose::Recording { rect: v, gif: false });
+                self.after_close = Some(AfterClose::Recording {
+                    target: crate::recording::RecordTarget::region(v),
+                    gif: false,
+                });
                 return true;
             }
             ToolMode::RecordGif => {
@@ -1730,7 +1853,10 @@ impl OverlayState {
                 update_config(|cfg| {
                     cfg.last_region = Some(v);
                 });
-                self.after_close = Some(AfterClose::Recording { rect: v, gif: true });
+                self.after_close = Some(AfterClose::Recording {
+                    target: crate::recording::RecordTarget::region(v),
+                    gif: true,
+                });
                 return true;
             }
             ToolMode::Ocr => {
@@ -1793,6 +1919,12 @@ impl OverlayState {
     }
 
     unsafe fn switch_mode(&mut self, m: ToolMode) -> bool {
+        self.record_menu = None;
+        self.record_pick = RecordPick::Region;
+        self.apply_mode(m)
+    }
+
+    unsafe fn apply_mode(&mut self, m: ToolMode) -> bool {
         self.mode = m;
         self.drag = Drag::None;
         self.drawing = None;
@@ -1835,6 +1967,7 @@ impl OverlayState {
 
     unsafe fn execute_hit(&mut self, hit: Hit) -> bool {
         match hit {
+            Hit::RecordItem(item) => self.execute_record_item(item),
             Hit::Top(a) => self.execute_top(a),
             Hit::Ctx(a) => {
                 match a {
@@ -1886,6 +2019,7 @@ impl OverlayState {
 
     unsafe fn execute_top(&mut self, a: TopAction) -> bool {
         match a {
+            TopAction::Mode(m) if m.is_record() => self.toggle_record_menu(m),
             TopAction::Mode(m) => self.switch_mode(m),
             TopAction::History => {
                 self.after_close = Some(AfterClose::History);
@@ -1897,6 +2031,62 @@ impl OverlayState {
             }
             TopAction::Close => true,
         }
+    }
+
+    /// The Record buttons drop down the target menu. Clicking the open button
+    /// again closes it. Closing leaves the mode on a region drag of that kind.
+    unsafe fn toggle_record_menu(&mut self, m: ToolMode) -> bool {
+        let gif = m == ToolMode::RecordGif;
+        if self.record_menu == Some(gif) && self.mode == m {
+            self.record_menu = None;
+        } else {
+            if self.mode != m {
+                self.record_menu = None;
+                self.record_pick = RecordPick::Region;
+                if self.apply_mode(m) {
+                    return true;
+                }
+            }
+            self.record_menu = Some(gif);
+        }
+        self.refresh_hover();
+        self.refresh_cursor_kind();
+        let _ = InvalidateRect(self.hwnd, None, false);
+        false
+    }
+
+    unsafe fn execute_record_item(&mut self, item: RecordMenuItem) -> bool {
+        let gif = self.record_menu.unwrap_or(self.mode == ToolMode::RecordGif);
+        self.record_menu = None;
+        if item == RecordMenuItem::DefaultRegion {
+            let Some(rect) = self.record_default else {
+                let _ = InvalidateRect(self.hwnd, None, false);
+                return false;
+            };
+            self.after_close = Some(AfterClose::Recording {
+                target: crate::recording::RecordTarget::region(rect),
+                gif,
+            });
+            return true;
+        }
+        let m = if gif { ToolMode::RecordGif } else { ToolMode::RecordMp4 };
+        if self.mode != m {
+            self.record_pick = RecordPick::Region;
+            if self.apply_mode(m) {
+                return true;
+            }
+        }
+        self.record_pick = match item {
+            RecordMenuItem::Window => RecordPick::Window,
+            RecordMenuItem::Screen => RecordPick::Screen,
+            _ => RecordPick::Region,
+        };
+        self.hover_window = None;
+        self.hover_monitor = None;
+        self.refresh_hover();
+        self.refresh_cursor_kind();
+        let _ = InvalidateRect(self.hwnd, None, false);
+        false
     }
 
     unsafe fn execute_ctx(&mut self, a: CtxAction) -> bool {
@@ -2192,6 +2382,12 @@ impl OverlayState {
             }
         }
         out.top = Some(bar);
+        if let Some(gif) = self.record_menu {
+            let kind = TopAction::Mode(if gif { ToolMode::RecordGif } else { ToolMode::RecordMp4 });
+            if let Some(btn) = out.top_items.iter().find(|it| it.hit == Hit::Top(kind)) {
+                out.record_menu = Some(build_record_menu(btn.rect, gif, self.record_default, s, vs_w, vs_h));
+            }
+        }
     }
 
     fn build_context_layout(&self, out: &mut BarLayout) {
@@ -2376,6 +2572,7 @@ impl OverlayState {
         }
         let anchor = rect?;
         let text = match hit {
+            Hit::RecordItem(_) => return None,
             Hit::Top(a) => {
                 let def = top_defs().iter().find(|(act, _, _, _)| *act == a)?;
                 if def.3.is_empty() {
@@ -2489,7 +2686,111 @@ fn hit_at(layout: &BarLayout, p: Point) -> Option<Hit> {
             return Some(it.hit);
         }
     }
+    if let Some(m) = &layout.record_menu {
+        for row in &m.rows {
+            if row.rect.contains(p) {
+                return Some(Hit::RecordItem(row.item));
+            }
+        }
+    }
     None
+}
+
+// ---- Record dropdown menu ---------------------------------------------------
+
+const RM_W: f32 = 268.0;
+const RM_PAD: f32 = 6.0;
+const RM_HEADER_H: f32 = 30.0;
+const RM_ROW_H: f32 = 44.0;
+const RM_ROW_GAP: f32 = 3.0;
+
+/// Layout of the Record dropdown hung under its top-bar button. Rows list the
+/// recording targets: Window, Full screen, Region and, when a last region is
+/// remembered, Default region.
+fn build_record_menu(anchor: Rect, gif: bool, default_region: Option<IntRect>, s: f32, vs_w: f32, vs_h: f32) -> RecordMenuLayout {
+    let defs: [(RecordMenuItem, Icon, &'static str, &'static str); 3] = [
+        (RecordMenuItem::Window, Icon::Window, "Window", "Record a window"),
+        (RecordMenuItem::Screen, Icon::Monitor, "Full screen", "Record the whole screen"),
+        (RecordMenuItem::Region, Icon::Region, "Region", "Drag the area to record"),
+    ];
+    let pad = RM_PAD * s;
+    let w = RM_W * s;
+    let header_h = RM_HEADER_H * s;
+    let row_h = RM_ROW_H * s;
+    let gap = RM_ROW_GAP * s;
+    let n = if default_region.is_some() { 4.0 } else { 3.0 };
+    let rows_h = n * row_h + (n - 1.0) * gap;
+    let h = pad + header_h + 6.0 * s + rows_h + pad;
+    // Hang under the Record button, kept fully on screen.
+    let x = (anchor.center().x - w * 0.5).clamp(4.0 * s, (vs_w - w - 4.0 * s).max(4.0 * s));
+    let y = (anchor.bottom() + 8.0 * s).clamp(4.0 * s, (vs_h - h - 4.0 * s).max(4.0 * s));
+    let rect = Rect::new(x, y, w, h);
+    let header = Rect::new(x + pad + 4.0 * s, y + pad, w - pad * 2.0 - 8.0 * s, header_h);
+    let row_w = w - pad * 2.0;
+    let mut cy = y + pad + header_h + 6.0 * s;
+    let mut rows = Vec::with_capacity(4);
+    for (item, icon, title, sub) in defs {
+        rows.push(RecordMenuRow { rect: Rect::new(x + pad, cy, row_w, row_h), item, icon, title, sub: sub.to_string() });
+        cy += row_h + gap;
+    }
+    if let Some(r) = default_region {
+        rows.push(RecordMenuRow {
+            rect: Rect::new(x + pad, cy, row_w, row_h),
+            item: RecordMenuItem::DefaultRegion,
+            icon: Icon::Region,
+            title: "Default region",
+            sub: format!("{} × {}  ·  last selected area", r.w, r.h),
+        });
+    }
+    RecordMenuLayout { rect, header, gif, rows }
+}
+
+fn paint_record_menu(c: &mut Canvas, menu: &RecordMenuLayout, hovered: Option<RecordMenuItem>, s: f32) {
+    paint_record_menu_at(c, menu, hovered, s, Point::new(0.0, 0.0));
+}
+
+/// Paint the menu with the layout origin moved to `origin`. On screen the origin
+/// is (0, 0); offscreen renders pass the menu's own top-left corner.
+fn paint_record_menu_at(c: &mut Canvas, menu: &RecordMenuLayout, hovered: Option<RecordMenuItem>, s: f32, origin: Point) {
+    let off = |r: Rect| r.offset(-origin.x, -origin.y);
+    let r = off(menu.rect);
+    c.drop_shadow(r, 8.0 * s, 10.0 * s, 0.45);
+    c.fill_round(r, 8.0 * s, panel_bg());
+    c.stroke_round(r.inset(0.5), 7.5 * s, border_soft(), 1.0);
+    let h = off(menu.header);
+    draw_icon(c, if menu.gif { Icon::Gif } else { Icon::Record }, Rect::new(h.x, h.center().y - 9.0 * s, 18.0 * s, 18.0 * s), accent(), 1.1);
+    c.text(if menu.gif { "Record GIF" } else { "Record video" }, Rect::new(h.x + 24.0 * s, h.y, h.w - 24.0 * s, h.h), 12.5 * s, W_SEMIBOLD, icon_fg(), TAlign::Left, TVAlign::Middle, false);
+    c.fill_rect(Rect::new(r.x + RM_PAD * s, h.bottom() + 2.0 * s, r.w - RM_PAD * 2.0 * s, 1.0), border_soft());
+    for row in &menu.rows {
+        let rr = off(row.rect);
+        let is_hover = hovered == Some(row.item);
+        if is_hover {
+            c.fill_round(rr, 6.0 * s, hover_fill());
+            c.stroke_round(rr.inset(0.5), 5.5 * s, accent().alpha(0.55), 1.0);
+        }
+        let iw = 28.0 * s;
+        let tile = Rect::new(rr.x + 6.0 * s, rr.center().y - iw * 0.5, iw, iw);
+        c.fill_round(tile, 6.0 * s, active_fill());
+        let icon_col = if is_hover { accent() } else { Color::new(1.0, 1.0, 1.0, 0.72) };
+        draw_icon(c, row.icon, tile.inset(6.5 * s), icon_col, 1.05);
+        let tx = tile.right() + 9.0 * s;
+        let tw = (rr.right() - 8.0 * s - tx).max(20.0);
+        c.text(row.title, Rect::new(tx, rr.y + 5.0 * s, tw, 17.0 * s), 12.0 * s, W_SEMIBOLD, icon_fg(), TAlign::Left, TVAlign::Top, false);
+        c.text(&row.sub, Rect::new(tx, rr.y + 22.0 * s, tw, 15.0 * s), 10.5 * s, W_REGULAR, Color::new(1.0, 1.0, 1.0, 0.62), TAlign::Left, TVAlign::Top, false);
+    }
+}
+
+fn render_record_menu(c: &mut Canvas, st: &OverlayState, layout: &BarLayout) {
+    let Some(menu) = &layout.record_menu else { return };
+    let hovered = if st.mouse_in {
+        match hit_at(layout, st.cursor) {
+            Some(Hit::RecordItem(item)) => Some(item),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    paint_record_menu(c, menu, hovered, st.open_scale);
 }
 
 // ---- painting --------------------------------------------------------------
@@ -2733,7 +3034,7 @@ fn render(c: &mut Canvas, st: &mut OverlayState) {
 
     if st.stage == Stage::Selecting {
         c.fill_rect(full, dim);
-        if st.mode != ToolMode::Window && st.mode != ToolMode::Monitor {
+        if !st.picking_window() && !st.picking_monitor() {
             let p = st.cursor;
             c.fill_rect(Rect::new(p.x.round(), 0.0, 1.0, vs_h), Color::new(1.0, 1.0, 1.0, 0.20));
             c.fill_rect(Rect::new(0.0, p.y.round(), vs_w, 1.0), Color::new(1.0, 1.0, 1.0, 0.20));
@@ -2778,35 +3079,45 @@ fn render(c: &mut Canvas, st: &mut OverlayState) {
             }
         }
         if !show_drag {
-            if st.mode == ToolMode::Window {
+            if st.picking_window() {
                 if let Some(w) = st.hover_window.clone() {
                     let local = st.local_rect_from_virtual(w.rect);
                     let title = if w.title.trim().is_empty() { "Window".to_string() } else { crate::util::truncate_chars(&w.title, 46) };
-                    let label = format!("{}  ·  {} × {}", title, w.rect.w, w.rect.h);
+                    let label = if st.mode.is_record() {
+                        format!("Record  ·  {}  ·  {} × {}", title, w.rect.w, w.rect.h)
+                    } else {
+                        format!("{}  ·  {} × {}", title, w.rect.w, w.rect.h)
+                    };
                     draw_hover_region(c, local, &label, vs_w, vs_h, s_top, base_ok);
                 }
-            } else if st.mode == ToolMode::Monitor {
+            } else if st.picking_monitor() {
                 if let Some(m) = st.hover_monitor.clone() {
                     let local = st.local_rect_from_virtual(m.rect);
-                    let label = format!("Display {}  ·  {} × {}", m.index + 1, m.rect.w, m.rect.h);
+                    let label = if st.mode.is_record() {
+                        format!("Record  ·  Display {}  ·  {} × {}", m.index + 1, m.rect.w, m.rect.h)
+                    } else {
+                        format!("Display {}  ·  {} × {}", m.index + 1, m.rect.w, m.rect.h)
+                    };
                     draw_hover_region(c, local, &label, vs_w, vs_h, s_top, base_ok);
                 }
             }
         }
         if st.magnifier
-            && !matches!(st.mode, ToolMode::Window | ToolMode::Monitor)
+            && !st.picking_window()
+            && !st.picking_monitor()
             && !matches!(st.drag, Drag::Lasso { .. })
             && hit_at(&layout, st.cursor).is_none()
         {
             draw_magnifier(c, st, vs_w, vs_h, s_top);
         }
         if st.hints {
-            let hint = hint_for_mode(st.mode);
+            let hint = st.current_hint();
             if !hint.is_empty() {
                 draw_hint(c, hint, s_top, vs_w, vs_h);
             }
         }
         render_top(c, st, &layout, vs_w, vs_h);
+        render_record_menu(c, st, &layout);
         render_tooltip(c, st, &layout, vs_w, vs_h);
         return;
     }
@@ -3509,4 +3820,94 @@ fn snapshot_overlay_states(st: &mut OverlayState) {
     }
     crate::gfx::snapshot_to_env("overlay-fullscreen", w, h, |c| render(c, st));
     st.mouse_in = false;
+
+    // 6. Record start: the top bar with its Record dropdown open, one row hovered.
+    st.stage = Stage::Selecting;
+    st.mode = ToolMode::RecordMp4;
+    st.selection = None;
+    st.drag = Drag::None;
+    st.annotations.clear();
+    st.record_menu = Some(false);
+    st.record_pick = RecordPick::Region;
+    st.record_default = Some(IntRect::new((fw * 0.30) as i32, (fh * 0.30) as i32, 800, 500));
+    let layout = st.layout();
+    if let Some(m) = &layout.record_menu {
+        if let Some(row) = m.rows.get(1) {
+            st.cursor = row.rect.center();
+            st.mouse_in = true;
+        }
+    }
+    crate::gfx::snapshot_to_env("overlay-record-menu", w, h, |c| render(c, st));
+    st.record_menu = None;
+    st.record_default = None;
+    st.mouse_in = false;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_menu_layout_fits_and_grows_with_default_region() {
+        let (vs_w, vs_h, s) = (1920.0, 1080.0, 1.0);
+        let anchor = Rect::new(600.0, 10.0, 36.0, 36.0);
+        let m3 = build_record_menu(anchor, false, None, s, vs_w, vs_h);
+        let m4 = build_record_menu(anchor, true, Some(IntRect { x: 100, y: 100, w: 800, h: 500 }), s, vs_w, vs_h);
+        assert_eq!(m3.rows.len(), 3);
+        assert_eq!(m4.rows.len(), 4);
+        assert_eq!(m4.rect.h - m3.rect.h, RM_ROW_H + RM_ROW_GAP);
+        assert!(m4.rows.last().unwrap().sub.contains("800 × 500"));
+        assert_eq!(m3.rows[0].item, RecordMenuItem::Window);
+        assert_eq!(m3.rows[1].item, RecordMenuItem::Screen);
+        assert_eq!(m3.rows[2].item, RecordMenuItem::Region);
+        assert_eq!(m4.rows[3].item, RecordMenuItem::DefaultRegion);
+        for m in [&m3, &m4] {
+            assert!(m.rect.x >= 0.0 && m.rect.right() <= vs_w && m.rect.y >= 0.0 && m.rect.bottom() <= vs_h);
+            assert!(m.rect.y >= anchor.bottom(), "the menu hangs under the Record button");
+            assert!(m.header.bottom() <= m.rows[0].rect.y, "the header sits above the rows");
+            for row in &m.rows {
+                assert!(row.rect.x >= m.rect.x && row.rect.right() <= m.rect.right() && row.rect.bottom() <= m.rect.bottom());
+            }
+        }
+        // A button at the right edge keeps the menu on screen.
+        let edge = build_record_menu(Rect::new(1890.0, 10.0, 36.0, 36.0), false, None, s, vs_w, vs_h);
+        assert!(edge.rect.right() <= vs_w && edge.rect.x >= 0.0);
+    }
+
+    #[test]
+    fn record_menu_renders_offscreen() {
+        let _gfx = crate::gfx::test_gfx_lock();
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        }
+        let m = build_record_menu(
+            Rect::new(600.0, 10.0, 36.0, 36.0),
+            false,
+            Some(IntRect { x: 100, y: 100, w: 800, h: 500 }),
+            1.0,
+            1920.0,
+            1080.0,
+        );
+        let (w, h) = (m.rect.w as u32, m.rect.h as u32);
+        let origin = Point::new(m.rect.x, m.rect.y);
+        let (_, img) = crate::gfx::render_offscreen_rgba(w, h, |c| paint_record_menu_at(c, &m, Some(RecordMenuItem::Window), 1.0, origin))
+            .expect("record menu render");
+        assert_eq!(img.dimensions(), (w, h));
+        if let Some(dir) = std::env::var_os("RS_DUMP_UI") {
+            let _ = img.save(std::path::Path::new(&dir).join("record_menu.png"));
+        }
+        // Sample just inside each row's left edge at mid height (left of the icon tile).
+        let row_x = (m.rows[0].rect.x - m.rect.x) as u32 + 3;
+        let row_y = |i: usize| (m.rows[i].rect.y - m.rect.y + m.rows[i].rect.h * 0.5) as u32;
+        let hovered = img.get_pixel(row_x, row_y(0));
+        let idle = img.get_pixel(row_x, row_y(2));
+        assert_ne!(hovered, idle, "hover marks only the first row");
+        assert!(hovered[0] > 25 || hovered[1] > 25 || hovered[2] > 25, "hovered row fill missing: {hovered:?}");
+        // Panel body, far from any row or header text.
+        let body = img.get_pixel(w / 2, 2);
+        assert!(body[3] > 200 && body == idle, "panel body missing: {body:?}");
+        if let Some(dir) = std::env::var_os("RS_DUMP_UI") {
+            let _ = img.save(std::path::Path::new(&dir).join("record_menu.png"));
+        }
+    }
 }

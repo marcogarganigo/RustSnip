@@ -78,7 +78,7 @@ The zip ships with an empty `portable.flag`, so RustSnip runs in portable mode a
 - **Video tools** — preview, trim and convert MP4 files (H.264/AAC) and export GIFs from a time range
 
 ### Recording
-- Record picker: a small panel opens when you start a recording and lets you pick a **window** (live list), **full screen** or a **region** (default region or a new selection)
+- Record menu in the top capture bar: the Record button drops down a menu to record a **window** (hover and click), the **full screen** (hover and click a display), a **region** (drag) or the **default region** (last selected area). Starting a recording from the tray or a hotkey opens the bar with this menu already down; no separate popup
 - Record a window, a full monitor or a screen region to MP4 (H.264/AAC through Media Foundation, hardware encoding preferred)
 - Window recordings follow the window while it moves; window and region recordings show a thin outline around the area while recording. The outline stays out of the video
 - System audio through WASAPI loopback, with optional microphone capture and mixing
@@ -195,7 +195,7 @@ A second launch forwards its arguments to the running instance. Useful flags:
 | --- | --- |
 | `--settings`, `--history` | Open the Settings or History window |
 | `--capture` / `--region`, `--window`, `--monitor`, `--fullscreen`, `--freeform`, `--multi`, `--scroll`, `--last-region`, `--delayed` | Start a capture |
-| `--record-mp4`, `--record-gif` | Open the record picker for an MP4 or GIF recording |
+| `--record-mp4`, `--record-gif` | Open the top capture bar with the Record menu down, for an MP4 or GIF recording |
 | `--ocr`, `--qr-scan`, `--qr`, `--color`, `--ruler` | Open a tool |
 | `--image-tools`, `--video-tools` | Open the Image or Video tools window |
 | `--workflow <n>` | Run the n-th workflow (0-based) |
@@ -208,7 +208,7 @@ How RustSnip compares with the Windows screenshot tools (full method and feature
 
 | Metric | RustSnip | Snipping Tool | Snip & Sketch |
 | --- | ---: | ---: | ---: |
-| Size | 3.68 MiB, one exe | 3.22 MiB (uses .NET/WPF) | 3.67 MiB (MSIX) |
+| Size | 3.67 MiB, one exe | 3.22 MiB (uses .NET/WPF) | 3.67 MiB (MSIX) |
 | First visible window | 28 ms (tool window) | 108 ms (toolbar) | 434 ms (editor) |
 | Fullscreen overlay ready | 213 ms | 400 ms | 253 ms (host process)* |
 | Working set, idle | 0.29 MiB (tray) | 19.1 MiB (toolbar) | starts on demand |
