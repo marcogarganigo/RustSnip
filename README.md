@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.png" alt="RustSnip" width="760">
+  <img src="assets/banner.png?v=2" alt="RustSnip" width="760">
 </p>
 
 <h3 align="center">A fast, native screen capture suite for Windows — written in Rust, with no web runtime.</h3>
