@@ -207,15 +207,15 @@ How RustSnip compares with the Windows screenshot tools (full method and feature
 | Metric | RustSnip | Snipping Tool | Snip & Sketch |
 | --- | ---: | ---: | ---: |
 | Size | 3.65 MiB, one exe | 3.22 MiB (uses .NET/WPF) | 3.67 MiB (MSIX) |
-| First visible window | 40 ms (tool window) | 108 ms (toolbar) | 434 ms (editor) |
-| Fullscreen overlay ready | 239 ms | 400 ms | 253 ms (host process)* |
-| Working set, idle | 0.30 MiB (tray) | 19.1 MiB (toolbar) | starts on demand |
-| Working set, main window | 32.8 MiB (QR tool) | 19.1 MiB (toolbar) | 73.5 MiB (editor) |
-| Working set, overlay open (1920 × 1080) | 60.8 MiB | 19.1 MiB | 75.3 MiB (host process) |
-| Working set, after closing the last window | 1.27 MiB (tray) | 0 MiB (exits in 249 ms) | 0 MiB (exits in 94–331 ms) |
-| Private bytes, idle | 2.07 MiB (tray) | 3.93 MiB (toolbar) | starts on demand |
-| Private bytes, main window | 53.1 MiB (QR tool) | 3.93 MiB (toolbar) | 66.4 MiB (editor) |
-| Private bytes, overlay open (1920 × 1080) | 104.3 MiB | 3.95 MiB | 85.9 MiB (host process) |
+| First visible window | 38 ms (tool window) | 108 ms (toolbar) | 434 ms (editor) |
+| Fullscreen overlay ready | 233 ms | 400 ms | 253 ms (host process)* |
+| Working set, idle | 0.28 MiB (tray) | 19.1 MiB (toolbar) | starts on demand |
+| Working set, main window | 32.9 MiB (QR tool) | 19.1 MiB (toolbar) | 73.5 MiB (editor) |
+| Working set, overlay open (1920 × 1080) | 59.1 MiB | 19.1 MiB | 75.3 MiB (host process) |
+| Working set, after closing the last window | 1.22 MiB (tray) | 0 MiB (exits in 249 ms) | 0 MiB (exits in 94–331 ms) |
+| Private bytes, idle | 2.06 MiB (tray) | 3.93 MiB (toolbar) | starts on demand |
+| Private bytes, main window | 52.4 MiB (QR tool) | 3.93 MiB (toolbar) | 66.4 MiB (editor) |
+| Private bytes, overlay open (1920 × 1080) | 107.2 MiB | 3.95 MiB | 85.9 MiB (host process) |
 | Idle CPU | 0.00% | 0.00% | 0.00% |
 | Video, GIF, OCR, QR, uploads, workflows | Yes | No | No |
 
