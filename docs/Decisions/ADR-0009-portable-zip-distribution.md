@@ -17,7 +17,7 @@ RustSnip is a small native tool; an installer, admin rights or a runtime would w
 
 ## Decision
 
-Ship a single portable zip (`RustSnip-v0.1.1-portable-win64.zip`, 1.86 MiB, 1,948,870 bytes) with `rustsnip.exe` (3.53 MiB, 3,702,176 bytes, signed, in the current v0.1.1 package), an empty `portable.flag`, `LICENSE` and `README.txt`. With `portable.flag` (or `--portable`) config, history and captures live in `RustSnipData` next to the exe; without it RustSnip uses `%LOCALAPPDATA%\RustSnip` and `%USERPROFILE%\Pictures\RustSnip`.
+Ship a single portable zip (`RustSnip-v0.1.0-portable-win64.zip`, 1.86 MiB, 1,948,911 bytes) with `rustsnip.exe` (3.53 MiB, 3,702,176 bytes, signed, in the current v0.1.0 package), an empty `portable.flag`, `LICENSE` and `README.txt`. With `portable.flag` (or `--portable`) config, history and captures live in `RustSnipData` next to the exe; without it RustSnip uses `%LOCALAPPDATA%\RustSnip` and `%USERPROFILE%\Pictures\RustSnip`.
 
 ## Why
 
@@ -38,4 +38,4 @@ Ship a single portable zip (`RustSnip-v0.1.1-portable-win64.zip`, 1.86 MiB, 1,94
 
 ## Links
 
-- [[v0.1.1]], [[Releases.base]], [[Overview]], [[ADR-0013-code-signing-self-signed]], `README.md`
+- [[v0.1.0]], [[Releases.base]], [[Overview]], [[ADR-0013-code-signing-self-signed]], `README.md`

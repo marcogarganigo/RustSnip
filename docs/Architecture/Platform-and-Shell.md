@@ -49,7 +49,7 @@ flowchart TD
 - Dependencies: `windows` (selected Win32/WinRT features), `image`, `serde`, `serde_json`, `rusqlite` (bundled), `rqrr`; build dependency `winres`. 80 crates in the dependency tree (81 packages in `Cargo.lock` including `rustsnip`).
 - Requirements: Windows 10 (1809+) or 11, Rust 1.80+ with the MSVC toolchain and Visual Studio Build Tools ("Desktop development with C++").
 - Commands: `cargo build --release`, `cargo test` (70 tests), `cargo clippy`, `cargo fmt --check`; offline variants `--offline` work on this machine.
-- Distribution: portable zip with `rustsnip.exe`, empty `portable.flag`, `LICENSE`, `README.txt` ([[ADR-0009-portable-zip-distribution]], [[v0.1.1]]). The released exe is Authenticode-signed with a local self-signed certificate, trusted on this PC ([[ADR-0013-code-signing-self-signed]]). Microsoft Defender SmartScreen can still show "Windows protected your PC" for the downloaded zip or exe because a self-signed certificate has no reputation; removing that prompt on every PC needs a CA-issued OV/EV code-signing certificate.
+- Distribution: portable zip with `rustsnip.exe`, empty `portable.flag`, `LICENSE`, `README.txt` ([[ADR-0009-portable-zip-distribution]], [[v0.1.0]]). The released exe is Authenticode-signed with a local self-signed certificate, trusted on this PC ([[ADR-0013-code-signing-self-signed]]). Microsoft Defender SmartScreen can still show "Windows protected your PC" for the downloaded zip or exe because a self-signed certificate has no reputation; removing that prompt on every PC needs a CA-issued OV/EV code-signing certificate.
 
 ## Related
 

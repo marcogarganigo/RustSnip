@@ -17,12 +17,12 @@ RustSnip is a ShareX-style capture tool built directly on Win32, Direct2D, Direc
 ## Download
 
 <p align="center">
-  <a href="https://github.com/marcogarganigo/RustSnip/releases/latest"><img src="https://img.shields.io/badge/Download-RustSnip%20v0.1.1%20portable%20for%20Windows-D66A35?style=for-the-badge&logo=windows&logoColor=white" alt="Download RustSnip v0.1.1 portable for Windows"></a>
+  <a href="https://github.com/marcogarganigo/RustSnip/releases/latest"><img src="https://img.shields.io/badge/Download-RustSnip%20v0.1.0%20portable%20for%20Windows-D66A35?style=for-the-badge&logo=windows&logoColor=white" alt="Download RustSnip v0.1.0 portable for Windows"></a>
 </p>
 
-<p align="center"><b>RustSnip v0.1.1 — portable for Windows 10 / 11 (64-bit)</b> · 3.53 MiB exe in a 1.9 MiB zip · no installer, no admin rights, no runtime</p>
+<p align="center"><b>RustSnip v0.1.0 — portable for Windows 10 / 11 (64-bit)</b> · 3.53 MiB exe in a 1.9 MiB zip · no installer, no admin rights, no runtime</p>
 
-1. Download **`RustSnip-v0.1.1-portable-win64.zip`** from the [latest release](https://github.com/marcogarganigo/RustSnip/releases/latest).
+1. Download **`RustSnip-v0.1.0-portable-win64.zip`** from the [latest release](https://github.com/marcogarganigo/RustSnip/releases/latest).
 2. Unzip the folder anywhere and run **`rustsnip.exe`**.
 
 The zip ships with an empty `portable.flag`, so RustSnip runs in portable mode at once: config, history and captures stay in a `RustSnipData` folder next to the exe. RustSnip starts in the system tray and registers its global hotkeys — press `Ctrl + Shift + H` to open History.

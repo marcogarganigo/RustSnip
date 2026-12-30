@@ -26,7 +26,7 @@ One structure that mirrors the requested reference layout, with the RustSnip pal
 - [x] Search box with `/` shortcut, cached results, keyboard navigation and scroll-to-row anchors
 - [x] Six tabs (History, Capture, Video, Appearance, Shortcuts, About) including Appearance with three theme preview cards
 - [x] Squared 34 × 18 switches and 4 px controls; dropdowns and the Advanced editor removed with uploads and workflows
-- [x] History keeps its layout under a page title; every change applies and saves at once. A follow-up removes the footer bar (status text, Close, hairline) completely: the page reaches the bottom edge, closing uses the title-bar X or Esc, and warnings, errors and History actions show as toasts
+- [x] History keeps its layout under a page title; every change applies and saves at once. There is no footer bar (no status text, Close or hairline): the page reaches the bottom edge, closing uses the title-bar X or Esc, and warnings, errors and History actions show as toasts
 - [x] `cargo build --release --offline`, `cargo test --release --offline` (70 passed) and snapshot check of every page
 
 ## Notes

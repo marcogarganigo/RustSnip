@@ -13,8 +13,8 @@ tags:
 **A fast, native screen capture suite for Windows, written in Rust, with no web runtime.**
 
 > [!info] Where things stand
-> - **Release:** v0.1.1 is the current portable zip, built from `main` ([[v0.1.1]]).
-> - **State of `main`:** released as v0.1.1; Settings apply at once, uploads and workflows removed, squared controls, Settings footer bar removed, transparent banner, signed 3.53 MiB exe.
+> - **Release:** v0.1.0 is the published portable zip, built from `main` ([[v0.1.0]]).
+> - **State of `main`:** released as v0.1.0; Settings apply at once, uploads and workflows removed, squared controls, Settings footer bar removed, transparent banner, signed 3.53 MiB exe.
 > - **Next priorities:** the open tasks below; open bugs below that.
 > - **Numbers and method:** [[BENCHMARK]] (2026-12-30).
 > - **How agents keep this current:** [[Agent-Workflow]].
