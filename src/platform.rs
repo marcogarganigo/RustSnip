@@ -354,6 +354,91 @@ pub fn window_at_point(x: i32, y: i32) -> Option<WindowInfo> {
     ctx.found
 }
 
+const LIST_MAX_WINDOWS: usize = 64;
+
+struct ListCtx {
+    own_pid: u32,
+    list: Vec<WindowInfo>,
+}
+
+unsafe extern "system" fn enum_list_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam.0 as *mut ListCtx);
+    if ctx.list.len() >= LIST_MAX_WINDOWS {
+        return BOOL(0);
+    }
+    if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+        return BOOL(1);
+    }
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    let class_name = window_class_name(hwnd);
+    // The capture overlay itself is never a target. Other RustSnip windows
+    // (Settings, History, Image/Video tools) can be recorded like any app.
+    if pid == ctx.own_pid && class_name == "RustSnipOverlay" {
+        return BOOL(1);
+    }
+    let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    const WS_EX_TOOLWINDOW_U: u32 = 0x0000_0080;
+    const WS_EX_NOACTIVATE_U: u32 = 0x0800_0000;
+    const WS_EX_TRANSPARENT_U: u32 = 0x0000_0020;
+    if ex & (WS_EX_TOOLWINDOW_U | WS_EX_NOACTIVATE_U | WS_EX_TRANSPARENT_U) != 0 {
+        return BOOL(1);
+    }
+    let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+    const WS_DISABLED_U: u32 = 0x0800_0000;
+    if style & WS_DISABLED_U != 0 {
+        return BOOL(1);
+    }
+    if window_is_cloaked(hwnd) {
+        return BOOL(1);
+    }
+    let rect = window_frame_bounds(hwnd);
+    // Small helper popups are noise in a picker list; a record target needs a
+    // usable size.
+    if rect.w < 120 || rect.h < 80 {
+        return BOOL(1);
+    }
+    let title = window_text(hwnd);
+    if title.trim().is_empty() {
+        return BOOL(1);
+    }
+    if matches!(class_name.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow") {
+        return BOOL(1);
+    }
+    ctx.list.push(WindowInfo { hwnd: hwnd.0 as isize, title, rect });
+    BOOL(1)
+}
+
+/// Visible, named application windows in Z order (top-most first) for the
+/// recorder picker. Tool windows (overlay, recorder bar, record outline, the
+/// picker itself) are skipped.
+pub fn list_windows() -> Vec<WindowInfo> {
+    let mut ctx = ListCtx { own_pid: unsafe { GetCurrentProcessId() }, list: Vec::new() };
+    unsafe {
+        let _ = EnumWindows(Some(enum_list_proc), LPARAM(&mut ctx as *mut ListCtx as isize));
+    }
+    ctx.list
+}
+
+/// Live outer bounds of a window for recording and tracking; `None` when the
+/// window is gone, hidden, cloaked or minimised.
+pub fn window_bounds(hwnd: isize) -> Option<IntRect> {
+    if hwnd == 0 {
+        return None;
+    }
+    unsafe {
+        let h = hwnd_from_isize(hwnd);
+        if !IsWindow(h).as_bool() || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || window_is_cloaked(h) {
+            return None;
+        }
+        let rect = window_frame_bounds(h);
+        if rect.w < 8 || rect.h < 8 {
+            return None;
+        }
+        Some(rect)
+    }
+}
+
 /// Top-level window under a screen point including tool windows (used to direct
 /// synthetic wheel input for scrolling capture).
 pub fn input_target_at_point(x: i32, y: i32) -> Option<isize> {

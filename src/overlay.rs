@@ -694,7 +694,7 @@ fn lparam_point(lparam: LPARAM) -> Point {
 
 fn run_after_close(a: AfterClose) {
     match a {
-        AfterClose::Recording { rect, gif } => crate::recording::start_recording(rect, gif),
+        AfterClose::Recording { rect, gif } => crate::recording::start_recording(crate::recording::RecordTarget::region(rect), gif),
         AfterClose::Scrolling { rect, tasks, dest } => crate::scrolling::start_scrolling_with(rect, tasks, dest),
         AfterClose::History => crate::history::open_history(),
         AfterClose::Settings => crate::settings::open_settings(),
@@ -1717,11 +1717,20 @@ impl OverlayState {
                 return true;
             }
             ToolMode::RecordMp4 => {
-                self.after_close = Some(AfterClose::Recording { rect: self.virtual_rect(r), gif: false });
+                let v = self.virtual_rect(r);
+                // Remembered as the picker's "Default region" for the next recording.
+                update_config(|cfg| {
+                    cfg.last_region = Some(v);
+                });
+                self.after_close = Some(AfterClose::Recording { rect: v, gif: false });
                 return true;
             }
             ToolMode::RecordGif => {
-                self.after_close = Some(AfterClose::Recording { rect: self.virtual_rect(r), gif: true });
+                let v = self.virtual_rect(r);
+                update_config(|cfg| {
+                    cfg.last_region = Some(v);
+                });
+                self.after_close = Some(AfterClose::Recording { rect: v, gif: true });
                 return true;
             }
             ToolMode::Ocr => {

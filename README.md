@@ -78,9 +78,11 @@ The zip ships with an empty `portable.flag`, so RustSnip runs in portable mode a
 - **Video tools** — preview, trim and convert MP4 files (H.264/AAC) and export GIFs from a time range
 
 ### Recording
-- Record a screen region to MP4 (H.264/AAC through Media Foundation, hardware encoding preferred)
+- Record picker: a small panel opens when you start a recording and lets you pick a **window** (live list), **full screen** or a **region** (default region or a new selection)
+- Record a window, a full monitor or a screen region to MP4 (H.264/AAC through Media Foundation, hardware encoding preferred)
+- Window recordings follow the window while it moves; window and region recordings show a thin outline around the area while recording. The outline stays out of the video
 - System audio through WASAPI loopback, with optional microphone capture and mixing
-- GIF recording of a region
+- GIF recording of a window, monitor or region
 - Floating recorder bar with pause and stop controls
 
 ### History
@@ -135,8 +137,8 @@ These are the default global hotkeys. Every one of them can be changed in **Sett
 | Fullscreen capture | `Ctrl + Print Screen` |
 | Last region capture | `Shift + Print Screen` |
 | Scrolling capture | `Ctrl + Shift + S` |
-| Record MP4 (region) | `Ctrl + Shift + R` |
-| Record GIF (region) | `Ctrl + Shift + G` |
+| Record video (MP4) | `Ctrl + Shift + R` |
+| Record animated GIF | `Ctrl + Shift + G` |
 | Color picker | `Ctrl + Shift + C` |
 | OCR from region | `Ctrl + Shift + O` |
 | Scan QR code from screen | `Ctrl + Shift + Q` |
@@ -193,7 +195,7 @@ A second launch forwards its arguments to the running instance. Useful flags:
 | --- | --- |
 | `--settings`, `--history` | Open the Settings or History window |
 | `--capture` / `--region`, `--window`, `--monitor`, `--fullscreen`, `--freeform`, `--multi`, `--scroll`, `--last-region`, `--delayed` | Start a capture |
-| `--record-mp4`, `--record-gif` | Start a screen recording |
+| `--record-mp4`, `--record-gif` | Open the record picker for an MP4 or GIF recording |
 | `--ocr`, `--qr-scan`, `--qr`, `--color`, `--ruler` | Open a tool |
 | `--image-tools`, `--video-tools` | Open the Image or Video tools window |
 | `--workflow <n>` | Run the n-th workflow (0-based) |
@@ -206,16 +208,16 @@ How RustSnip compares with the Windows screenshot tools (full method and feature
 
 | Metric | RustSnip | Snipping Tool | Snip & Sketch |
 | --- | ---: | ---: | ---: |
-| Size | 3.65 MiB, one exe | 3.22 MiB (uses .NET/WPF) | 3.67 MiB (MSIX) |
-| First visible window | 38 ms (tool window) | 108 ms (toolbar) | 434 ms (editor) |
-| Fullscreen overlay ready | 233 ms | 400 ms | 253 ms (host process)* |
-| Working set, idle | 0.28 MiB (tray) | 19.1 MiB (toolbar) | starts on demand |
-| Working set, main window | 32.9 MiB (QR tool) | 19.1 MiB (toolbar) | 73.5 MiB (editor) |
-| Working set, overlay open (1920 × 1080) | 59.1 MiB | 19.1 MiB | 75.3 MiB (host process) |
-| Working set, after closing the last window | 1.22 MiB (tray) | 0 MiB (exits in 249 ms) | 0 MiB (exits in 94–331 ms) |
-| Private bytes, idle | 2.06 MiB (tray) | 3.93 MiB (toolbar) | starts on demand |
-| Private bytes, main window | 52.4 MiB (QR tool) | 3.93 MiB (toolbar) | 66.4 MiB (editor) |
-| Private bytes, overlay open (1920 × 1080) | 107.2 MiB | 3.95 MiB | 85.9 MiB (host process) |
+| Size | 3.68 MiB, one exe | 3.22 MiB (uses .NET/WPF) | 3.67 MiB (MSIX) |
+| First visible window | 28 ms (tool window) | 108 ms (toolbar) | 434 ms (editor) |
+| Fullscreen overlay ready | 213 ms | 400 ms | 253 ms (host process)* |
+| Working set, idle | 0.29 MiB (tray) | 19.1 MiB (toolbar) | starts on demand |
+| Working set, main window | 33.1 MiB (QR tool) | 19.1 MiB (toolbar) | 73.5 MiB (editor) |
+| Working set, overlay open (1920 × 1080) | 60.9 MiB | 19.1 MiB | 75.3 MiB (host process) |
+| Working set, after closing the last window | 1.46 MiB (tray) | 0 MiB (exits in 249 ms) | 0 MiB (exits in 94–331 ms) |
+| Private bytes, idle | 2.07 MiB (tray) | 3.93 MiB (toolbar) | starts on demand |
+| Private bytes, main window | 53.6 MiB (QR tool) | 3.93 MiB (toolbar) | 66.4 MiB (editor) |
+| Private bytes, overlay open (1920 × 1080) | 104.7 MiB | 3.95 MiB | 85.9 MiB (host process) |
 | Idle CPU | 0.00% | 0.00% | 0.00% |
 | Video, GIF, OCR, QR, uploads, workflows | Yes | No | No |
 

@@ -1,11 +1,12 @@
 //! Screen recording: Media Foundation H.264/AAC MP4 (SinkWriter, hardware
 //! transforms requested), WASAPI loopback + microphone audio capture/mixing,
-//! streaming GIF recording, and the floating recorder control bar.
+//! streaming GIF recording, the recorder picker (window / full screen /
+//! region), the on-screen record outline and the floating recorder control bar.
 
 use crate::app;
 use crate::capture::GdiCapturer;
 use crate::config::{Config, Paths, RecorderConfig, unique_output_path};
-use crate::gfx::{Canvas, RenderError, Surface, TAlign, TVAlign, W_MEDIUM, W_SEMIBOLD};
+use crate::gfx::{Canvas, RenderError, Surface, TAlign, TVAlign, W_MEDIUM, W_REGULAR, W_SEMIBOLD};
 use crate::icons::{draw_icon, Icon};
 use crate::imaging;
 use crate::pipeline::{self, MediaKind};
@@ -18,7 +19,7 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -32,11 +33,74 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const CLASS_RECORDER: &str = "RustSnipRecorder";
+const CLASS_RECORD_PICKER: &str = "RustSnipRecordPicker";
+const CLASS_RECORD_FRAME: &str = "RustSnipRecordFrame";
 pub const WM_APP_REC_DONE: u32 = WM_APP_BASE + 0x36;
 const TIMER_RECORDER: usize = 1;
+const TIMER_FRAME: usize = 1;
 const CANCELED: &str = "Recording canceled.";
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// What a recording captures. `window` != 0 makes the capture area follow the
+/// live window bounds; `outline` draws the record frame around the area while
+/// recording (it is never part of the video).
+#[derive(Clone, Copy, Debug)]
+pub struct RecordTarget {
+    pub rect: IntRect,
+    pub window: isize,
+    pub outline: bool,
+}
+
+impl RecordTarget {
+    /// Fixed screen region (with the on-screen outline).
+    pub fn region(rect: IntRect) -> Self {
+        Self { rect, window: 0, outline: true }
+    }
+    /// A window, followed while it moves.
+    pub fn window(hwnd: isize, rect: IntRect) -> Self {
+        Self { rect, window: hwnd, outline: true }
+    }
+    /// A whole monitor; no outline, the screen edge is the frame.
+    pub fn screen(rect: IntRect) -> Self {
+        Self { rect, window: 0, outline: false }
+    }
+}
+
+/// Clamp a target to the virtual screen and make it recordable: at least
+/// 16 x 16 px, and even width and height for the H.264 encoder.
+fn record_rect(rect: IntRect, vs: IntRect, gif: bool) -> Option<IntRect> {
+    let mut r = rect.intersect(&vs);
+    if !gif {
+        r.w &= !1;
+        r.h &= !1;
+    }
+    if r.w < 16 || r.h < 16 {
+        None
+    } else {
+        Some(r)
+    }
+}
+
+/// Keep a capture rectangle of `size` fully inside the virtual screen.
+fn clamp_origin(x: i32, y: i32, size: (i32, i32), vs: IntRect) -> (i32, i32) {
+    let max_x = (vs.right() - size.0).max(vs.x);
+    let max_y = (vs.bottom() - size.1).max(vs.y);
+    (x.clamp(vs.x, max_x), y.clamp(vs.y, max_y))
+}
+
+/// Top-left corner of the capture rectangle. A window target follows the live
+/// window position, kept on-screen; `previous` is kept when the window is
+/// minimised or gone.
+fn follow_origin(window: isize, size: (i32, i32), vs: IntRect, previous: (i32, i32)) -> (i32, i32) {
+    if window == 0 {
+        return previous;
+    }
+    match window_bounds(window) {
+        Some(wb) => clamp_origin(wb.x, wb.y, size, vs),
+        None => previous,
+    }
+}
 
 // ===========================================================================
 // Media Foundation helpers (shared with video tools)
@@ -458,6 +522,8 @@ struct RecorderShared {
     audio_mic: AtomicBool,
     /// True when the MP4 writer really opened an audio stream.
     audio_active: AtomicBool,
+    /// On-screen record outline window, or 0 when the target has no outline.
+    frame_hwnd: AtomicIsize,
 }
 
 impl RecorderShared {
@@ -473,6 +539,7 @@ impl RecorderShared {
             audio_sys: AtomicBool::new(false),
             audio_mic: AtomicBool::new(false),
             audio_active: AtomicBool::new(false),
+            frame_hwnd: AtomicIsize::new(0),
         }
     }
 }
@@ -496,19 +563,28 @@ fn ctl_size(s: f32) -> (i32, i32) {
     ((512.0 * s).round() as i32, (44.0 * s).round() as i32)
 }
 
+type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+
 pub fn register(icon: HICON) {
-    unsafe {
-        let class_w = crate::util::wide(CLASS_RECORDER);
-        let wc = WNDCLASSEXW {
-            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
-            lpfnWndProc: Some(ctl_proc),
-            hInstance: hinstance(),
-            hIcon: icon,
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            lpszClassName: PCWSTR(class_w.as_ptr()),
-            ..Default::default()
-        };
-        RegisterClassExW(&wc);
+    let classes: [(&str, WndProc); 3] = [
+        (CLASS_RECORDER, ctl_proc),
+        (CLASS_RECORD_PICKER, picker_proc),
+        (CLASS_RECORD_FRAME, frame_proc),
+    ];
+    for (class, proc) in classes {
+        unsafe {
+            let class_w = crate::util::wide(class);
+            let wc = WNDCLASSEXW {
+                cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(proc),
+                hInstance: hinstance(),
+                hIcon: icon,
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+                lpszClassName: PCWSTR(class_w.as_ptr()),
+                ..Default::default()
+            };
+            RegisterClassExW(&wc);
+        }
     }
 }
 
@@ -519,21 +595,30 @@ fn fmt_elapsed(ms: u64) -> String {
     format!("{:02}:{:02}", m, s)
 }
 
-pub fn start_recording(rect: IntRect, gif: bool) {
-    let mut rect = rect;
-    if rect.w < 16 || rect.h < 16 {
-        crate::toast::show("Recording", "The selected area is too small to record.", crate::toast::ToastKind::Warning);
-        return;
-    }
-    if !gif {
-        // H.264 encoders require even dimensions.
-        rect.w &= !1;
-        rect.h &= !1;
-    }
+pub fn start_recording(target: RecordTarget, gif: bool) {
     if ACTIVE.swap(true, Ordering::SeqCst) {
         crate::toast::show("Recording in progress", "Stop the current recording before starting another.", crate::toast::ToastKind::Warning);
         return;
     }
+    let window = target.window;
+    let mut base = target.rect;
+    if window != 0 {
+        // The window may have moved since the picker listed it.
+        match window_bounds(window) {
+            Some(r) => base = r,
+            None => {
+                ACTIVE.store(false, Ordering::SeqCst);
+                crate::toast::show("Recording", "The selected window is no longer on screen.", crate::toast::ToastKind::Warning);
+                return;
+            }
+        }
+    }
+    let vs = virtual_screen();
+    let Some(rect) = record_rect(base, vs, gif) else {
+        ACTIVE.store(false, Ordering::SeqCst);
+        crate::toast::show("Recording", "The selected area is too small to record.", crate::toast::ToastKind::Warning);
+        return;
+    };
     {
         let mut sh = app::lock_shared();
         if sh.recording_active {
@@ -623,8 +708,15 @@ pub fn start_recording(rect: IntRect, gif: bool) {
         let _ = SetFocus(hwnd);
         let _ = SetTimer(hwnd, TIMER_RECORDER, 100, None);
     }
+    if target.outline {
+        // Shown while recording, click-through and excluded from capture.
+        let frame = open_record_frame(rect, window);
+        shared.frame_hwnd.store(frame, Ordering::SeqCst);
+    }
     let job = RecJob {
         rect,
+        window,
+        vs,
         ctl_hwnd: hwnd_to_isize(hwnd),
         cfg,
         paths,
@@ -651,6 +743,9 @@ pub fn start_recording(rect: IntRect, gif: bool) {
 
 struct RecJob {
     rect: IntRect,
+    /// Followed window, or 0 for a fixed rect.
+    window: isize,
+    vs: IntRect,
     ctl_hwnd: isize,
     cfg: Config,
     paths: Paths,
@@ -754,6 +849,9 @@ fn record_mp4_inner(job: &RecJob) -> Result<(), String> {
     let mut index: u64 = 0;
     let mut next = Instant::now();
     let mut failure: Option<String> = None;
+    // Capture origin: fixed for a region, following the window for a window target.
+    let cap_size = (job.rect.w, job.rect.h);
+    let mut origin = (job.rect.x, job.rect.y);
     // Reused audio buffers: no allocation per video frame.
     let mut mix_buf = vec![0i16; audio_frames_per_frame * 2];
     let mut tmp_buf = vec![0i16; audio_frames_per_frame * 2];
@@ -780,7 +878,8 @@ fn record_mp4_inner(job: &RecJob) -> Result<(), String> {
             continue;
         }
         // Write straight from the capturer's reusable buffer (no extra full-frame copy).
-        let frame_buf = match cap.capture(job.rect.x, job.rect.y) {
+        origin = follow_origin(job.window, cap_size, job.vs, origin);
+        let frame_buf = match cap.capture(origin.0, origin.1) {
             Ok(b) => b,
             Err(e) => {
                 failure = Some(e);
@@ -871,6 +970,8 @@ fn record_gif_inner(job: &RecJob) -> Result<(), String> {
 
     let interval = Duration::from_micros(1_000_000 / fps.max(1) as u64);
     let mut next = Instant::now();
+    let cap_size = (job.rect.w, job.rect.h);
+    let mut origin = (job.rect.x, job.rect.y);
     let mut frames: u64 = 0;
     let mut skipped: u64 = 0;
     let mut failure: Option<String> = None;
@@ -888,7 +989,8 @@ fn record_gif_inner(job: &RecJob) -> Result<(), String> {
             std::thread::sleep((next - now).min(Duration::from_millis(4)));
             continue;
         }
-        let src = match cap.capture(job.rect.x, job.rect.y) {
+        origin = follow_origin(job.window, cap_size, job.vs, origin);
+        let src = match cap.capture(origin.0, origin.1) {
             Ok(s) => s,
             Err(e) => {
                 failure = Some(e);
@@ -1181,6 +1283,12 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             // Keep the control bar above other topmost windows (fullscreen
             // video players and games can otherwise cover it) and repaint.
             let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if let Some(st) = ctl_state(hwnd) {
+                let fh = st.shared.frame_hwnd.load(Ordering::SeqCst);
+                if fh != 0 {
+                    let _ = SetWindowPos(hwnd_from_isize(fh), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                }
+            }
             let _ = InvalidateRect(hwnd, None, false);
             LRESULT(0)
         }
@@ -1253,6 +1361,11 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 if st.shared.cancel.load(Ordering::SeqCst) {
                     crate::toast::show("Recording canceled", "No file was saved.", crate::toast::ToastKind::Info);
                 }
+                // The record outline lives exactly as long as the control bar.
+                let fh = st.shared.frame_hwnd.swap(0, Ordering::SeqCst);
+                if fh != 0 {
+                    let _ = DestroyWindow(hwnd_from_isize(fh));
+                }
             }
             let _ = KillTimer(hwnd, TIMER_RECORDER);
             let _ = DestroyWindow(hwnd);
@@ -1261,6 +1374,808 @@ unsafe extern "system" fn ctl_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_NCDESTROY => {
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut CtlState;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            if !ptr.is_null() {
+                let mut st = Box::from_raw(ptr);
+                st.surface.clear_images();
+                drop(st);
+            }
+            crate::app::on_ui_window_destroyed(hwnd.0 as isize);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+// ===========================================================================
+// Record outline: click-through ring window around the recorded area
+// ===========================================================================
+
+struct FrameState {
+    hwnd: HWND,
+    surface: Surface,
+    theme: Theme,
+    s: f32,
+    /// Recorded rect (screen coords) currently outlined.
+    rect: IntRect,
+    /// Window followed while recording; 0 = static region.
+    window: isize,
+    vs: IntRect,
+    /// Ring thickness around the recorded rect, in pixels.
+    pad: i32,
+    /// Fixed output size: a followed window keeps the initial size.
+    size: (i32, i32),
+}
+
+fn frame_state(hwnd: HWND) -> Option<&'static mut FrameState> {
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut FrameState;
+        if ptr.is_null() {
+            None
+        } else {
+            Some(&mut *ptr)
+        }
+    }
+}
+
+/// Build the click-through ring region (rounded outer rect minus the recorded
+/// rect) and hand it to the window. False when GDI refuses.
+unsafe fn apply_frame_region(hwnd: HWND, fw: i32, fh: i32, rw: i32, rh: i32, pad: i32, s: f32) -> bool {
+    let outer_r = (8.0 * s).round().max(2.0) as i32;
+    let inner_r = (4.0 * s).round().max(1.0) as i32;
+    let outer = CreateRoundRectRgn(0, 0, fw + 1, fh + 1, outer_r * 2, outer_r * 2);
+    let hole = CreateRoundRectRgn(pad, pad, pad + rw, pad + rh, inner_r * 2, inner_r * 2);
+    if outer.is_invalid() || hole.is_invalid() {
+        let _ = DeleteObject(HGDIOBJ(outer.0));
+        let _ = DeleteObject(HGDIOBJ(hole.0));
+        return false;
+    }
+    let ring = CreateRectRgn(0, 0, fw + 1, fh + 1);
+    let ok = !ring.is_invalid() && CombineRgn(ring, outer, hole, RGN_DIFF).0 != 0 && SetWindowRgn(hwnd, ring, true) != 0;
+    if !ok {
+        let _ = DeleteObject(HGDIOBJ(ring.0));
+    }
+    let _ = DeleteObject(HGDIOBJ(outer.0));
+    let _ = DeleteObject(HGDIOBJ(hole.0));
+    ok
+}
+
+/// Create the outline window for `rect` and return its handle (0 on failure).
+fn open_record_frame(rect: IntRect, window: isize) -> isize {
+    let s = monitor_from_rect(rect).map(|m| (m.dpi as f32 / 96.0).clamp(1.0, 4.0)).unwrap_or(1.0);
+    let pad = (6.0 * s).round().max(2.0) as i32;
+    let (fw, fh) = (rect.w + pad * 2, rect.h + pad * 2);
+    let st = Box::new(FrameState {
+        hwnd: null_hwnd(),
+        surface: Surface::new(null_hwnd()),
+        theme: app::theme(),
+        s,
+        rect,
+        window,
+        vs: virtual_screen(),
+        pad,
+        size: (rect.w, rect.h),
+    });
+    let raw = Box::into_raw(st);
+    let class_w = crate::util::wide(CLASS_RECORD_FRAME);
+    let title_w = crate::util::wide("RustSnip Record Frame");
+    let created = unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+            PCWSTR(class_w.as_ptr()),
+            PCWSTR(title_w.as_ptr()),
+            WS_POPUP,
+            rect.x - pad,
+            rect.y - pad,
+            fw,
+            fh,
+            None,
+            None,
+            hinstance(),
+            Some(raw as *const std::ffi::c_void),
+        )
+    };
+    let hwnd = match created {
+        Ok(h) => h,
+        Err(_) => {
+            unsafe {
+                drop(Box::from_raw(raw));
+            }
+            return 0;
+        }
+    };
+    unsafe {
+        if let Some(fs) = frame_state(hwnd) {
+            fs.hwnd = hwnd;
+            fs.surface.set_hwnd(hwnd);
+        }
+        // Without the ring the window would be an opaque block: never show it then.
+        if !apply_frame_region(hwnd, fw, fh, rect.w, rect.h, pad, s) {
+            let _ = DestroyWindow(hwnd);
+            return 0;
+        }
+        hide_from_capture(hwnd);
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        if window != 0 {
+            let _ = SetTimer(hwnd, TIMER_FRAME, 40, None);
+        }
+    }
+    hwnd_to_isize(hwnd)
+}
+
+fn frame_draw(c: &mut Canvas, st: &FrameState) {
+    let s = st.s;
+    let pad = st.pad as f32;
+    let rw = st.size.0 as f32;
+    let rh = st.size.1 as f32;
+    let (cw, ch) = (rw + pad * 2.0, rh + pad * 2.0);
+    // Accent band with dark hairlines on both edges so it reads on any background.
+    c.clear(st.theme.accent.alpha(0.90));
+    let edge = Color::new(0.0, 0.0, 0.0, 0.60);
+    let outer = Rect::new(0.5, 0.5, cw - 1.0, ch - 1.0);
+    c.stroke_round(outer, (8.0 * s - 0.5).max(1.0), edge, (1.0 * s).max(1.0));
+    let boundary = Rect::new(pad, pad, rw, rh);
+    c.stroke_round(boundary, (4.0 * s).max(1.0), edge, (1.0 * s).max(1.0));
+}
+
+unsafe extern "system" fn frame_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_NCCREATE => {
+            let cs = &*(lparam.0 as *const CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let _ = BeginPaint(hwnd, &mut ps);
+            if let Some(st) = frame_state(hwnd) {
+                let (cw, ch) = (st.size.0 + st.pad * 2, st.size.1 + st.pad * 2);
+                let mut surf = std::mem::replace(&mut st.surface, Surface::new(hwnd));
+                let res = surf.render(cw as u32, ch as u32, |c| frame_draw(c, st));
+                st.surface = surf;
+                if matches!(res, Err(RenderError::Recreate)) {
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+            }
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            // Follow the recorded window: keep the ring glued to its bounds.
+            if let Some(st) = frame_state(hwnd) {
+                if st.window != 0 {
+                    let (x, y) = follow_origin(st.window, st.size, st.vs, (st.rect.x, st.rect.y));
+                    if x != st.rect.x || y != st.rect.y {
+                        st.rect.x = x;
+                        st.rect.y = y;
+                        let _ = SetWindowPos(hwnd, HWND_TOPMOST, x - st.pad, y - st.pad, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        // The ring belongs to the screen, not to the pointer: clicks go through.
+        WM_NCHITTEST => LRESULT(-1),
+        WM_APP_REFRESH => {
+            if let Some(st) = frame_state(hwnd) {
+                st.theme = app::theme();
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            let ptr = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut FrameState;
+            if !ptr.is_null() {
+                let mut st = Box::from_raw(ptr);
+                st.surface.clear_images();
+                drop(st);
+            }
+            crate::app::on_ui_window_destroyed(hwnd.0 as isize);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+// ===========================================================================
+// Recorder picker: small top-most popup to pick window / full screen / region
+// ===========================================================================
+
+const PICKER_W: f32 = 430.0;
+const PICKER_PAD: f32 = 14.0;
+const PICKER_HEADER: f32 = 50.0;
+const PICKER_TAB_H: f32 = 34.0;
+const PICKER_ROW_H: f32 = 44.0;
+const PICKER_ROW_GAP: f32 = 4.0;
+const PICKER_MAX_ROWS: usize = 6;
+const PICKER_LIST_TOP: f32 = PICKER_HEADER + PICKER_TAB_H + 12.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PickTab {
+    Window,
+    Screen,
+    Region,
+}
+
+impl PickTab {
+    const ALL: [PickTab; 3] = [PickTab::Window, PickTab::Screen, PickTab::Region];
+
+    fn label(self) -> &'static str {
+        match self {
+            PickTab::Window => "Window",
+            PickTab::Screen => "Full screen",
+            PickTab::Region => "Region",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            PickTab::Window => Icon::Window,
+            PickTab::Screen => Icon::Fullscreen,
+            PickTab::Region => Icon::Region,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PickAction {
+    Tab(PickTab),
+    Close,
+    Region,
+    SelectRegion,
+    Window(usize),
+    Monitor(usize),
+}
+
+struct PickerState {
+    hwnd: HWND,
+    surface: Surface,
+    theme: Theme,
+    s: f32,
+    gif: bool,
+    tab: PickTab,
+    windows: Vec<WindowInfo>,
+    monitors: Vec<MonitorInfo>,
+    last_region: Option<IntRect>,
+    scroll: usize,
+    mouse: Point,
+    mouse_in: bool,
+    close_rect: Rect,
+    tab_rects: [Rect; 3],
+    rows: Vec<(Rect, PickAction)>,
+}
+
+fn picker_state(hwnd: HWND) -> Option<&'static mut PickerState> {
+    unsafe {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut PickerState;
+        if ptr.is_null() {
+            None
+        } else {
+            Some(&mut *ptr)
+        }
+    }
+}
+
+fn lp_point(lparam: LPARAM) -> Point {
+    Point::new((lparam.0 & 0xFFFF) as u16 as i16 as f32, ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as f32)
+}
+
+/// Logical height of the picker for a tab with `rows` visible rows.
+fn picker_height_for(rows: usize, s: f32) -> f32 {
+    let rows = rows.max(1) as f32;
+    (PICKER_LIST_TOP + rows * PICKER_ROW_H + (rows - 1.0) * PICKER_ROW_GAP + PICKER_PAD) * s
+}
+
+/// Visible rows for a tab: the window and display lists scroll after 6 rows,
+/// the region tab shows the default region (if any) plus "Select region…".
+fn picker_visible_rows(tab: PickTab, windows: usize, monitors: usize, has_last: bool) -> usize {
+    match tab {
+        PickTab::Window => windows.clamp(1, PICKER_MAX_ROWS),
+        PickTab::Screen => monitors.clamp(1, PICKER_MAX_ROWS),
+        PickTab::Region => {
+            if has_last {
+                2
+            } else {
+                1
+            }
+        }
+    }
+}
+
+/// Scrollbar track and thumb (logical pixels scaled by `s`) for a scrolling list.
+fn picker_scrollbar(list_x: f32, list_y: f32, list_w: f32, rows: usize, total: usize, scroll: usize, s: f32) -> (Rect, Rect) {
+    let row_h = PICKER_ROW_H * s;
+    let row_gap = PICKER_ROW_GAP * s;
+    let view_h = rows as f32 * row_h + (rows as f32 - 1.0).max(0.0) * row_gap;
+    let track = Rect::new(list_x + list_w - 4.0 * s, list_y + 2.0 * s, 3.0 * s, (view_h - 4.0 * s).max(8.0 * s));
+    let thumb_h = (view_h * rows as f32 / total.max(1) as f32).max(20.0 * s).min(view_h);
+    let max_scroll = total.saturating_sub(rows).max(1) as f32;
+    let thumb_y = list_y + (view_h - thumb_h) * (scroll as f32 / max_scroll);
+    (track, Rect::new(track.x, thumb_y, track.w, thumb_h))
+}
+
+fn picker_hit(st: &PickerState, p: Point) -> Option<PickAction> {
+    if st.close_rect.contains(p) {
+        return Some(PickAction::Close);
+    }
+    for (i, r) in st.tab_rects.iter().enumerate() {
+        if r.contains(p) {
+            return Some(PickAction::Tab(PickTab::ALL[i]));
+        }
+    }
+    for (r, a) in &st.rows {
+        if r.contains(p) {
+            return Some(*a);
+        }
+    }
+    None
+}
+
+fn picker_row_bg(c: &mut Canvas, r: Rect, hovered: bool, s: f32, row_bg: Color, hover_bg: Color, accent: Color, radius: f32) {
+    if hovered {
+        c.fill_round(r, radius, hover_bg);
+        c.stroke_round(r.inset(0.5), (radius - 0.5).max(1.0), accent.alpha(0.6), (1.0 * s).max(1.0));
+    } else {
+        c.fill_round(r, radius, row_bg);
+    }
+}
+
+fn picker_row_icon(c: &mut Canvas, r: Rect, s: f32, icon: Icon, col: Color, tile_bg: Color) {
+    let tile = Rect::new(r.x + 8.0 * s, r.y + (r.h - 30.0 * s) * 0.5, 30.0 * s, 30.0 * s);
+    c.fill_round(tile, 7.0 * s, tile_bg);
+    draw_icon(c, icon, tile.inset(8.5 * s), col, 1.05);
+}
+
+fn picker_draw(c: &mut Canvas, st: &mut PickerState, w: f32, h: f32) {
+    let s = st.s;
+    let t = st.theme;
+    let dark = t.dark;
+    let fg = t.text;
+    let sub = t.text_secondary;
+    let accent = t.accent;
+    let wash = if dark { Color::new(1.0, 1.0, 1.0, 0.08) } else { Color::new(0.0, 0.0, 0.0, 0.06) };
+    let hover_bg = if dark { Color::new(1.0, 1.0, 1.0, 0.09) } else { Color::new(0.0, 0.0, 0.0, 0.06) };
+    let row_bg = if dark { Color::new(1.0, 1.0, 1.0, 0.03) } else { Color::new(0.0, 0.0, 0.0, 0.03) };
+    let border = if dark { Color::new(1.0, 1.0, 1.0, 0.11) } else { t.border_strong };
+
+    // ---- Panel ----
+    c.clear(t.surface);
+    let panel = Rect::new(0.0, 0.0, w, h);
+    c.fill_round(panel, 10.0 * s, t.surface);
+    c.stroke_round(panel.inset(0.5), 9.5 * s, border, 1.0);
+
+    // ---- Header: icon tile, title, close ----
+    let tile = Rect::new(PICKER_PAD * s, 11.0 * s, 28.0 * s, 28.0 * s);
+    c.fill_round(tile, 8.0 * s, t.accent_soft);
+    draw_icon(c, if st.gif { Icon::Gif } else { Icon::Record }, tile.inset(6.0 * s), accent, 1.1);
+    let txt_x = tile.right() + 10.0 * s;
+    let txt_w = (w - PICKER_PAD * s - 34.0 * s - txt_x).max(10.0);
+    c.text(if st.gif { "Record GIF" } else { "Record video" }, Rect::new(txt_x, 8.0 * s, txt_w, 19.0 * s), 13.5 * s, W_SEMIBOLD, fg, TAlign::Left, TVAlign::Top, false);
+    c.text("Choose what to record", Rect::new(txt_x, 27.0 * s, txt_w, 15.0 * s), 10.8 * s, W_REGULAR, sub, TAlign::Left, TVAlign::Top, false);
+    let close = Rect::new(w - PICKER_PAD * s - 26.0 * s, 12.0 * s, 26.0 * s, 26.0 * s);
+    st.close_rect = close;
+    let close_hover = st.mouse_in && close.contains(st.mouse);
+    if close_hover {
+        c.fill_round(close, 6.0 * s, wash);
+    }
+    draw_icon(c, Icon::Close, close.inset(6.5 * s), if close_hover { fg } else { sub }, 1.05);
+
+    // ---- Segmented tabs ----
+    let tabs_y = PICKER_HEADER * s;
+    let tabs_x = PICKER_PAD * s;
+    let tabs_w = w - tabs_x * 2.0;
+    let gap = 4.0 * s;
+    let seg_w = (tabs_w - gap * 2.0) / 3.0;
+    let tab_h = PICKER_TAB_H * s;
+    for (i, tab) in PickTab::ALL.iter().enumerate() {
+        let r = Rect::new(tabs_x + i as f32 * (seg_w + gap), tabs_y, seg_w, tab_h);
+        st.tab_rects[i] = r;
+        let selected = *tab == st.tab;
+        let hovered = st.mouse_in && r.contains(st.mouse) && !selected;
+        if selected {
+            c.fill_round(r, 7.0 * s, t.accent_soft);
+            c.stroke_round(r.inset(0.5), 6.5 * s, accent.alpha(0.45), 1.0);
+        } else if hovered {
+            c.fill_round(r, 7.0 * s, wash);
+        }
+        let label = tab.label();
+        let size = 11.8 * s;
+        let tw = c.measure_text(label, size, W_MEDIUM).0;
+        let iw = 14.0 * s;
+        let g = 5.0 * s;
+        let total = iw + g + tw;
+        let x0 = r.x + ((r.w - total).max(0.0)) * 0.5;
+        let col = if selected { accent } else if hovered { fg } else { sub };
+        draw_icon(c, tab.icon(), Rect::new(x0, r.center().y - iw * 0.5, iw, iw), col, 1.05);
+        c.text(label, Rect::new(x0 + iw + g, r.y, tw + 4.0, r.h), size, W_MEDIUM, if selected { fg } else { col }, TAlign::Left, TVAlign::Middle, false);
+    }
+
+    // ---- List ----
+    let list_x = PICKER_PAD * s;
+    let list_y = PICKER_LIST_TOP * s;
+    let list_w = w - list_x * 2.0;
+    let row_h = PICKER_ROW_H * s;
+    let row_gap = PICKER_ROW_GAP * s;
+    let mut rows_vec: Vec<(Rect, PickAction)> = Vec::new();
+
+    match st.tab {
+        PickTab::Window => {
+            let total = st.windows.len();
+            let rows = picker_visible_rows(PickTab::Window, total, 0, false);
+            if total == 0 {
+                let r = Rect::new(list_x, list_y, list_w, row_h);
+                picker_row_bg(c, r, false, s, row_bg, hover_bg, accent, 8.0 * s);
+                picker_row_icon(c, r, s, Icon::Window, sub, wash);
+                let tx = r.x + 48.0 * s;
+                let tw = (r.right() - 10.0 * s - tx).max(20.0);
+                c.text("No windows to record", Rect::new(tx, r.y + 6.0 * s, tw, 17.0 * s), 12.0 * s, W_MEDIUM, fg, TAlign::Left, TVAlign::Top, false);
+                c.text("Open an app window, then try again.", Rect::new(tx, r.y + 23.0 * s, tw, 15.0 * s), 10.5 * s, W_REGULAR, sub, TAlign::Left, TVAlign::Top, false);
+            } else {
+                let scrollable = total > rows;
+                let row_w = list_w - if scrollable { 9.0 * s } else { 0.0 };
+                let scroll = st.scroll.min(total - rows);
+                for vis in 0..rows {
+                    let idx = scroll + vis;
+                    let Some(win) = st.windows.get(idx) else { break };
+                    let r = Rect::new(list_x, list_y + vis as f32 * (row_h + row_gap), row_w, row_h);
+                    rows_vec.push((r, PickAction::Window(idx)));
+                    let hovered = st.mouse_in && r.contains(st.mouse);
+                    picker_row_bg(c, r, hovered, s, row_bg, hover_bg, accent, 8.0 * s);
+                    picker_row_icon(c, r, s, Icon::Window, if hovered { accent } else { sub }, wash);
+                    let tx = r.x + 48.0 * s;
+                    let tw = (r.right() - 10.0 * s - tx).max(20.0);
+                    let title = ellipsize_text(c, win.title.trim(), 12.0 * s, W_MEDIUM, tw);
+                    c.text(&title, Rect::new(tx, r.y + 6.0 * s, tw, 17.0 * s), 12.0 * s, W_MEDIUM, fg, TAlign::Left, TVAlign::Top, false);
+                    let dims = format!("{} × {}", win.rect.w, win.rect.h);
+                    c.text(&dims, Rect::new(tx, r.y + 23.0 * s, tw, 15.0 * s), 10.5 * s, W_REGULAR, sub, TAlign::Left, TVAlign::Top, false);
+                }
+                if scrollable {
+                    let (track, thumb) = picker_scrollbar(list_x, list_y, list_w, rows, total, scroll, s);
+                    c.fill_round(track, 1.5 * s, wash);
+                    c.fill_round(thumb, 1.5 * s, t.scrollbar_hover);
+                }
+            }
+        }
+        PickTab::Screen => {
+            let total = st.monitors.len();
+            let rows = picker_visible_rows(PickTab::Screen, 0, total, false);
+            let scrollable = total > rows;
+            let row_w = list_w - if scrollable { 9.0 * s } else { 0.0 };
+            let scroll = st.scroll.min(total.saturating_sub(rows));
+            for vis in 0..rows {
+                let idx = scroll + vis;
+                let Some(mon) = st.monitors.get(idx) else { break };
+                let r = Rect::new(list_x, list_y + vis as f32 * (row_h + row_gap), row_w, row_h);
+                rows_vec.push((r, PickAction::Monitor(idx)));
+                let hovered = st.mouse_in && r.contains(st.mouse);
+                picker_row_bg(c, r, hovered, s, row_bg, hover_bg, accent, 8.0 * s);
+                picker_row_icon(c, r, s, Icon::Monitor, if hovered { accent } else { sub }, wash);
+                let tx = r.x + 48.0 * s;
+                let tw = (r.right() - 10.0 * s - tx).max(20.0);
+                let title = if total == 1 {
+                    "Full screen".to_string()
+                } else if mon.primary {
+                    format!("Display {} · Primary", idx + 1)
+                } else {
+                    format!("Display {}", idx + 1)
+                };
+                c.text(&title, Rect::new(tx, r.y + 6.0 * s, tw, 17.0 * s), 12.0 * s, W_MEDIUM, fg, TAlign::Left, TVAlign::Top, false);
+                let dims = format!("{} × {}  ·  whole monitor", mon.rect.w, mon.rect.h);
+                c.text(&dims, Rect::new(tx, r.y + 23.0 * s, tw, 15.0 * s), 10.5 * s, W_REGULAR, sub, TAlign::Left, TVAlign::Top, false);
+            }
+            if scrollable {
+                let (track, thumb) = picker_scrollbar(list_x, list_y, list_w, rows, total, scroll, s);
+                c.fill_round(track, 1.5 * s, wash);
+                c.fill_round(thumb, 1.5 * s, t.scrollbar_hover);
+            }
+        }
+        PickTab::Region => {
+            let mut y = list_y;
+            if let Some(lr) = st.last_region {
+                let r = Rect::new(list_x, y, list_w, row_h);
+                rows_vec.push((r, PickAction::Region));
+                let hovered = st.mouse_in && r.contains(st.mouse);
+                picker_row_bg(c, r, hovered, s, row_bg, hover_bg, accent, 8.0 * s);
+                picker_row_icon(c, r, s, Icon::Region, if hovered { accent } else { sub }, wash);
+                let tx = r.x + 48.0 * s;
+                let tw = (r.right() - 10.0 * s - tx).max(20.0);
+                c.text("Default region", Rect::new(tx, r.y + 6.0 * s, tw, 17.0 * s), 12.0 * s, W_MEDIUM, fg, TAlign::Left, TVAlign::Top, false);
+                let line = format!("{} × {}  ·  last selected area", lr.w, lr.h);
+                c.text(&line, Rect::new(tx, r.y + 23.0 * s, tw, 15.0 * s), 10.5 * s, W_REGULAR, sub, TAlign::Left, TVAlign::Top, false);
+                y = list_y + row_h + row_gap;
+            }
+            let r = Rect::new(list_x, y, list_w, row_h);
+            rows_vec.push((r, PickAction::SelectRegion));
+            let hovered = st.mouse_in && r.contains(st.mouse);
+            picker_row_bg(c, r, hovered, s, row_bg, hover_bg, accent, 8.0 * s);
+            picker_row_icon(c, r, s, Icon::Region, accent, wash);
+            let tx = r.x + 48.0 * s;
+            let tw = (r.right() - 10.0 * s - tx).max(20.0);
+            c.text("Select region…", Rect::new(tx, r.y + 6.0 * s, tw, 17.0 * s), 12.0 * s, W_MEDIUM, fg, TAlign::Left, TVAlign::Top, false);
+            let line = if st.last_region.is_some() { "Drag the area to record on the screen" } else { "Drag the area to record; RustSnip remembers it" };
+            c.text(line, Rect::new(tx, r.y + 23.0 * s, tw, 15.0 * s), 10.5 * s, W_REGULAR, sub, TAlign::Left, TVAlign::Top, false);
+        }
+    }
+    st.rows = rows_vec;
+}
+
+fn picker_paint(hwnd: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    let _ = unsafe { BeginPaint(hwnd, &mut ps) };
+    if let Some(st) = picker_state(hwnd) {
+        let s = st.s;
+        let w = (PICKER_W * s).round();
+        let rows = picker_visible_rows(st.tab, st.windows.len(), st.monitors.len(), st.last_region.is_some());
+        let h = picker_height_for(rows, s).round();
+        let mut surf = std::mem::replace(&mut st.surface, Surface::new(hwnd));
+        let res = surf.render(w as u32, h as u32, |c| picker_draw(c, st, w, h));
+        st.surface = surf;
+        if matches!(res, Err(RenderError::Recreate)) {
+            let _ = unsafe { InvalidateRect(hwnd, None, false) };
+        }
+    }
+    let _ = unsafe { EndPaint(hwnd, &ps) };
+}
+
+fn picker_row_total(st: &PickerState) -> usize {
+    match st.tab {
+        PickTab::Window => st.windows.len(),
+        PickTab::Screen => st.monitors.len(),
+        PickTab::Region => 0,
+    }
+}
+
+unsafe fn picker_activate(hwnd: HWND, action: PickAction) {
+    let Some(st) = picker_state(hwnd) else { return };
+    match action {
+        PickAction::Close => {
+            let _ = DestroyWindow(hwnd);
+        }
+        PickAction::Tab(tab) => {
+            if st.tab == tab {
+                return;
+            }
+            st.tab = tab;
+            st.scroll = 0;
+            if tab == PickTab::Window {
+                // Fresh Z-order list every time the tab opens: cheap and current.
+                st.windows = list_windows();
+            }
+            let rows = picker_visible_rows(tab, st.windows.len(), st.monitors.len(), st.last_region.is_some());
+            let s = st.s;
+            let w = (PICKER_W * s).round() as i32;
+            let h = picker_height_for(rows, s).round() as i32;
+            let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, w, h, SWP_NOMOVE | SWP_NOACTIVATE);
+            round_window_region(hwnd, w, h, (10.0 * s).round().max(1.0) as i32);
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+        PickAction::Region => {
+            let Some(rect) = st.last_region else { return };
+            let gif = st.gif;
+            let _ = DestroyWindow(hwnd);
+            start_recording(RecordTarget::region(rect), gif);
+        }
+        PickAction::SelectRegion => {
+            let gif = st.gif;
+            let _ = DestroyWindow(hwnd);
+            crate::overlay::show_overlay(if gif { crate::overlay::StartMode::RecordGif } else { crate::overlay::StartMode::RecordMp4 }, None);
+        }
+        PickAction::Window(i) => {
+            let Some(win) = st.windows.get(i) else { return };
+            let (target, gif) = (RecordTarget::window(win.hwnd, win.rect), st.gif);
+            let _ = DestroyWindow(hwnd);
+            start_recording(target, gif);
+        }
+        PickAction::Monitor(i) => {
+            let Some(mon) = st.monitors.get(i) else { return };
+            let (target, gif) = (RecordTarget::screen(mon.rect), st.gif);
+            let _ = DestroyWindow(hwnd);
+            start_recording(target, gif);
+        }
+    }
+}
+
+/// Open the record picker below the pointer's monitor centre. `gif` selects
+/// the animated GIF encoder for whichever target the user picks.
+pub fn open_recorder_picker(gif: bool) {
+    if app::lock_shared().recording_active || ACTIVE.load(Ordering::SeqCst) {
+        crate::toast::show("Recording in progress", "Stop the current recording before starting another.", crate::toast::ToastKind::Warning);
+        return;
+    }
+    unsafe {
+        let class_w = crate::util::wide(CLASS_RECORD_PICKER);
+        if let Ok(existing) = FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) {
+            if !existing.0.is_null() {
+                force_foreground(existing.0 as isize);
+                let _ = SetFocus(existing);
+                return;
+            }
+        }
+    }
+    let cfg = app::cfg();
+    let (cx, cy) = cursor_pos();
+    let mon = monitor_from_point(cx, cy).unwrap_or_else(primary_monitor);
+    let s = (mon.dpi as f32 / 96.0).clamp(1.0, 4.0);
+    let vs = virtual_screen();
+    // The default region is the last area recorded or captured, if still on screen.
+    let last_region = cfg.last_region.and_then(|r| {
+        let r = r.intersect(&vs);
+        if r.w >= 16 && r.h >= 16 {
+            Some(r)
+        } else {
+            None
+        }
+    });
+    let mut mons = monitors();
+    mons.sort_by_key(|m| (!m.primary, m.index));
+    let state = Box::new(PickerState {
+        hwnd: null_hwnd(),
+        surface: Surface::new(null_hwnd()),
+        theme: Theme::from_mode(cfg.theme),
+        s,
+        gif,
+        tab: PickTab::Region,
+        windows: Vec::new(),
+        monitors: mons,
+        last_region,
+        scroll: 0,
+        mouse: Point::new(-1000.0, -1000.0),
+        mouse_in: false,
+        close_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+        tab_rects: [Rect::new(0.0, 0.0, 0.0, 0.0), Rect::new(0.0, 0.0, 0.0, 0.0), Rect::new(0.0, 0.0, 0.0, 0.0)],
+        rows: Vec::new(),
+    });
+    let rows = picker_visible_rows(PickTab::Region, 0, state.monitors.len(), state.last_region.is_some());
+    let w = (PICKER_W * s).round() as i32;
+    let h = picker_height_for(rows, s).round() as i32;
+    let x = mon.work.x + (mon.work.w - w) / 2;
+    let y = mon.work.y + (mon.work.h - h) / 2;
+    let raw = Box::into_raw(state);
+    let class_w = crate::util::wide(CLASS_RECORD_PICKER);
+    let title_w = crate::util::wide("RustSnip Record Picker");
+    let created = unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            PCWSTR(class_w.as_ptr()),
+            PCWSTR(title_w.as_ptr()),
+            WS_POPUP,
+            x,
+            y,
+            w,
+            h,
+            None,
+            None,
+            hinstance(),
+            Some(raw as *const std::ffi::c_void),
+        )
+    };
+    let hwnd = match created {
+        Ok(h) => h,
+        Err(_) => {
+            unsafe {
+                drop(Box::from_raw(raw));
+            }
+            crate::toast::show("Recording", "Could not open the record picker.", crate::toast::ToastKind::Error);
+            return;
+        }
+    };
+    unsafe {
+        if let Some(st) = picker_state(hwnd) {
+            st.hwnd = hwnd;
+            st.surface.set_hwnd(hwnd);
+        }
+        round_window_region(hwnd, w, h, (10.0 * s).round().max(1.0) as i32);
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        force_foreground(hwnd.0 as isize);
+        let _ = SetFocus(hwnd);
+    }
+}
+
+unsafe extern "system" fn picker_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_NCCREATE => {
+            let cs = &*(lparam.0 as *const CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            picker_paint(hwnd);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            if let Some(st) = picker_state(hwnd) {
+                let _ = TrackMouseEvent(&mut TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                });
+                st.mouse = lp_point(lparam);
+                st.mouse_in = true;
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            if let Some(st) = picker_state(hwnd) {
+                st.mouse = Point::new(-1000.0, -1000.0);
+                st.mouse_in = false;
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let _ = SetFocus(hwnd);
+            SetCapture(hwnd);
+            if let Some(st) = picker_state(hwnd) {
+                st.mouse = lp_point(lparam);
+                st.mouse_in = true;
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let _ = ReleaseCapture();
+            let p = lp_point(lparam);
+            let action = picker_state(hwnd).and_then(|st| {
+                st.mouse = p;
+                st.mouse_in = true;
+                picker_hit(st, p)
+            });
+            if let Some(a) = action {
+                picker_activate(hwnd, a);
+            } else if let Some(st) = picker_state(hwnd) {
+                // Refresh the hover state of the click that hit no control.
+                let _ = InvalidateRect(hwnd, None, false);
+                let _ = st;
+            }
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            if let Some(st) = picker_state(hwnd) {
+                let delta = (((wparam.0 >> 16) & 0xFFFF) as u16) as i16;
+                let total = picker_row_total(st);
+                if delta != 0 && total > PICKER_MAX_ROWS {
+                    let max_scroll = (total - PICKER_MAX_ROWS) as isize;
+                    let step = if delta > 0 { -2isize } else { 2isize };
+                    st.scroll = (st.scroll as isize + step).clamp(0, max_scroll) as usize;
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+            }
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            if wparam.0 as u32 == VK_ESCAPE.0 as u32 {
+                let _ = DestroyWindow(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_APP_REFRESH => {
+            if let Some(st) = picker_state(hwnd) {
+                st.theme = app::theme();
+                let _ = InvalidateRect(hwnd, None, false);
+            }
+            LRESULT(0)
+        }
+        WM_ACTIVATE => {
+            // Clicking another window dismisses the picker, like a menu. Posted
+            // so a destroy already in progress (row click) is never re-entered.
+            if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            let ptr = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut PickerState;
             if !ptr.is_null() {
                 let mut st = Box::from_raw(ptr);
                 st.surface.clear_images();
@@ -1282,3 +2197,157 @@ fn _unused2(_: &Surface) {}
 fn _unused3(_: &Theme) {}
 #[allow(dead_code)]
 fn _unused4(_: WNDCLASSEXW) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(x: i32, y: i32, w: i32, h: i32) -> IntRect {
+        IntRect { x, y, w, h }
+    }
+
+    #[test]
+    fn record_rect_clamps_and_aligns() {
+        let vs = r(0, 0, 1920, 1080);
+        assert_eq!(record_rect(r(10, 20, 101, 51), vs, false), Some(r(10, 20, 100, 50)));
+        assert_eq!(record_rect(r(10, 20, 101, 51), vs, true), Some(r(10, 20, 101, 51)));
+        // Partly off-screen: clipped to the virtual screen, then aligned.
+        assert_eq!(record_rect(r(1900, 1000, 100, 100), vs, false), Some(r(1900, 1000, 20, 80)));
+        // Tiny or fully off-screen areas are rejected.
+        assert_eq!(record_rect(r(10, 10, 15, 40), vs, true), None);
+        assert_eq!(record_rect(r(3000, 10, 100, 100), vs, false), None);
+        assert_eq!(record_rect(r(10, 10, 16, 16), vs, false), Some(r(10, 10, 16, 16)));
+    }
+
+    #[test]
+    fn clamp_origin_keeps_area_on_screen() {
+        let vs = r(-1920, 0, 3840, 1080);
+        assert_eq!(clamp_origin(100, 100, (800, 600), vs), (100, 100));
+        assert_eq!(clamp_origin(2000, 900, (800, 600), vs), (1120, 480));
+        assert_eq!(clamp_origin(-5000, -50, (800, 600), vs), (-1920, 0));
+        // A capture as big as the virtual screen pins to its corner.
+        assert_eq!(clamp_origin(50, 50, (3840, 1080), vs), (-1920, 0));
+    }
+
+    #[test]
+    fn follow_origin_static_never_moves() {
+        let vs = r(0, 0, 1920, 1080);
+        assert_eq!(follow_origin(0, (400, 300), vs, (12, 34)), (12, 34));
+    }
+
+    #[test]
+    fn picker_height_grows_with_rows() {
+        let one = picker_height_for(1, 1.0);
+        let two = picker_height_for(2, 1.0);
+        let six = picker_height_for(6, 1.0);
+        assert!(one < two && two < six);
+        assert!((two - one - (PICKER_ROW_H + PICKER_ROW_GAP)).abs() < 0.01);
+        // Scaling applies to the whole panel.
+        assert!((picker_height_for(3, 2.0) - 2.0 * picker_height_for(3, 1.0)).abs() < 0.01);
+        // Rows never go below one and the window list caps at six.
+        assert_eq!(picker_visible_rows(PickTab::Window, 0, 0, false), 1);
+        assert_eq!(picker_visible_rows(PickTab::Window, 20, 0, false), PICKER_MAX_ROWS);
+        assert_eq!(picker_visible_rows(PickTab::Window, 3, 0, false), 3);
+        assert_eq!(picker_visible_rows(PickTab::Region, 0, 0, false), 1);
+        assert_eq!(picker_visible_rows(PickTab::Region, 0, 0, true), 2);
+        assert_eq!(picker_visible_rows(PickTab::Screen, 0, 2, false), 2);
+    }
+
+    #[test]
+    fn picker_scrollbar_stays_inside_view() {
+        let view_h = 6.0 * PICKER_ROW_H + 5.0 * PICKER_ROW_GAP;
+        let (track, thumb) = picker_scrollbar(14.0, 96.0, 402.0, 6, 20, 0, 1.0);
+        assert!(thumb.y >= 96.0 && thumb.bottom() <= 96.0 + view_h + 0.01);
+        assert!(track.x + track.w <= 14.0 + 402.0 + 0.01);
+        let (_, thumb_end) = picker_scrollbar(14.0, 96.0, 402.0, 6, 20, 14, 1.0);
+        assert!(thumb_end.y > thumb.y);
+        assert!(thumb_end.bottom() <= 96.0 + view_h + 0.01);
+    }
+
+    fn test_monitor() -> MonitorInfo {
+        MonitorInfo { hmonitor: 0, rect: r(0, 0, 1920, 1080), work: r(0, 0, 1920, 1040), primary: true, dpi: 96, index: 0 }
+    }
+
+    fn render_picker_image(gif: bool, theme: Theme, tab: PickTab, last: Option<IntRect>, mouse: Point) -> RgbaImage {
+        let windows = if tab == PickTab::Window {
+            vec![
+                WindowInfo { hwnd: 1, title: "RustSnip — a very long window title that must be trimmed with an ellipsis".into(), rect: r(100, 100, 1280, 720) },
+                WindowInfo { hwnd: 2, title: "Notepad".into(), rect: r(200, 200, 800, 600) },
+            ]
+        } else {
+            Vec::new()
+        };
+        let mut st = PickerState {
+            hwnd: null_hwnd(),
+            surface: Surface::new(null_hwnd()),
+            theme,
+            s: 1.0,
+            gif,
+            tab,
+            windows,
+            monitors: vec![test_monitor()],
+            last_region: last,
+            scroll: 0,
+            mouse,
+            mouse_in: true,
+            close_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+            tab_rects: [Rect::new(0.0, 0.0, 0.0, 0.0), Rect::new(0.0, 0.0, 0.0, 0.0), Rect::new(0.0, 0.0, 0.0, 0.0)],
+            rows: Vec::new(),
+        };
+        let rows = picker_visible_rows(tab, st.windows.len(), st.monitors.len(), last.is_some());
+        let w = PICKER_W.round();
+        let h = picker_height_for(rows, 1.0).round();
+        let (_, img) = crate::gfx::render_offscreen_rgba(w as u32, h as u32, |c| picker_draw(c, &mut st, w, h)).expect("offscreen picker render");
+        img
+    }
+
+    #[test]
+    fn picker_and_outline_render_offscreen() {
+        let _gfx = crate::gfx::test_gfx_lock();
+        unsafe {
+            let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+        }
+        let dump = std::env::var_os("RS_DUMP_UI");
+        use crate::config::ThemeMode;
+        let cases = [
+            ("picker_region_dark", false, Theme::from_mode(ThemeMode::Dark), PickTab::Region, Some(r(100, 100, 800, 500)), Point::new(200.0, 200.0)),
+            ("picker_region_light", true, Theme::from_mode(ThemeMode::Light), PickTab::Region, None, Point::new(-1.0, -1.0)),
+            ("picker_window_dark", false, Theme::from_mode(ThemeMode::Dark), PickTab::Window, None, Point::new(60.0, 140.0)),
+            ("picker_screen_mocha", false, Theme::from_mode(ThemeMode::Mocha), PickTab::Screen, None, Point::new(-1.0, -1.0)),
+        ];
+        for (name, gif, theme, tab, last, mouse) in cases {
+            let img = render_picker_image(gif, theme, tab, last, mouse);
+            let (w, h) = img.dimensions();
+            let rows = picker_visible_rows(tab, if tab == PickTab::Window { 2 } else { 0 }, 1, last.is_some());
+            assert_eq!((w, h), (PICKER_W.round() as u32, picker_height_for(rows, 1.0).round() as u32), "{name} size");
+            // Never a flat panel: the hairline border differs from the body.
+            assert_ne!(img.get_pixel(0, h / 2), img.get_pixel(w / 2, h / 2), "{name} rendered blank");
+            if dump.is_some() {
+                let _ = img.save(std::env::temp_dir().join(format!("rs_{name}.png")));
+            }
+        }
+        // Record outline: accent band with dark hairlines on both edges.
+        let st = FrameState {
+            hwnd: null_hwnd(),
+            surface: Surface::new(null_hwnd()),
+            theme: Theme::from_mode(ThemeMode::Dark),
+            s: 1.0,
+            rect: r(100, 100, 200, 100),
+            window: 0,
+            vs: r(0, 0, 1920, 1080),
+            pad: 6,
+            size: (200, 100),
+        };
+        let (cw, ch) = (212u32, 112u32);
+        let (_, img) = crate::gfx::render_offscreen_rgba(cw, ch, |c| frame_draw(c, &st)).expect("offscreen outline render");
+        if dump.is_some() {
+            let _ = img.save(std::env::temp_dir().join("rs_frame.png"));
+        }
+        let mid = ch / 2;
+        let band = img.get_pixel(3, mid);
+        assert!(band[0] > 180 && band[1] > 80 && band[1] < 190 && band[2] < 150, "band not accent: {band:?}");
+        let outer = img.get_pixel(0, mid);
+        assert!(outer[0] < 100 && outer[1] < 70 && outer[2] < 70, "outer hairline missing: {outer:?}");
+        assert_eq!(img.get_pixel(cw / 2, mid), band, "hole centre should match the accent fill");
+    }
+}
