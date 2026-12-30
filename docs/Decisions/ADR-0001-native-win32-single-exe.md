@@ -23,7 +23,7 @@ Build the whole interface on Win32 with Direct2D and DirectWrite, drawn by an in
 
 ## Why
 
-- First visible tool window (Settings) in 24.6 ms and fullscreen overlay ready in 25.4 ms on the reference machine ([[BENCHMARK]]).
+- First visible tool window (Settings) in 20.0 ms and fullscreen overlay ready in 25.0 ms on the reference machine ([[BENCHMARK]]).
 - One executable around 3.5 MiB with no runtime dependency.
 - Full control over drawing, hit testing, DPI and window behaviour.
 

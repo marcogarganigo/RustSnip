@@ -27,7 +27,7 @@ RustSnip is a ShareX-style capture tool built directly on Win32, Direct2D, Direc
 
 The zip ships with an empty `portable.flag`, so RustSnip runs in portable mode at once: config, history and captures stay in a `RustSnipData` folder next to the exe. RustSnip starts in the system tray and registers its global hotkeys — press `Ctrl + Shift + H` to open History.
 
-`rustsnip.exe` carries an Authenticode signature (`CN=Marco Garganigo`, self-signed). This PC trusts the certificate, so Windows reports a valid signature; on other PCs Windows shows an unknown publisher until the certificate is trusted or the exe is signed with a CA-issued code-signing certificate.
+`rustsnip.exe` carries an Authenticode signature (`CN=Marco Garganigo`, self-signed). This PC trusts the certificate, so Windows reports a valid signature; on other PCs Windows shows an unknown publisher until the certificate is trusted or the exe is signed with a CA-issued code-signing certificate. Microsoft Defender SmartScreen can still show "Windows protected your PC" for the downloaded zip or exe, because a self-signed certificate has no reputation: choose **Run anyway** once, or sign with a CA-issued OV/EV code-signing certificate to remove that prompt on every PC.
 
 ## Why RustSnip
 
@@ -112,7 +112,7 @@ Settings has six pages, with a search box and centred tabs at the top:
 | **Shortcuts** | The Print Screen switch, the hotkey list and reset |
 | **About** | Version, support link, history limit and data folders |
 
-Every change applies and saves at once, then shows “Saved” in the footer. Text and number fields apply when you press Enter or click elsewhere.
+Every change applies and saves at once; there is no footer and no Save button. Text and number fields apply when you press Enter or click elsewhere. Warnings, errors and history actions show as toasts.
 
 ### Make RustSnip the Windows screenshot tool
 **Settings → Shortcuts → Use RustSnip for Print Screen** switches the Print Screen key and `Win + Shift + S` from the Windows tool to RustSnip:
@@ -206,15 +206,15 @@ How RustSnip compares with the Windows screenshot tools (full method and feature
 | Metric | RustSnip | Snipping Tool | Snip & Sketch |
 | --- | ---: | ---: | ---: |
 | Size | 3.53 MiB, one exe | 3.22 MiB (uses .NET/WPF) | 3.67 MiB (MSIX) |
-| First visible window | 24.6 ms (Settings window) | 108 ms (toolbar) | 434 ms (editor) |
-| Fullscreen overlay ready | 25.4 ms | 400 ms | 253 ms (host process)* |
+| First visible window | 20.0 ms (Settings window) | 108 ms (toolbar) | 434 ms (editor) |
+| Fullscreen overlay ready | 25.0 ms | 400 ms | 253 ms (host process)* |
 | Working set, idle | 0.29 MiB (tray) | 19.1 MiB (toolbar) | starts on demand |
-| Working set, main window | 30.78 MiB (Settings window) | 19.1 MiB (toolbar) | 73.5 MiB (editor) |
-| Working set, overlay open (1920 × 1080) | 60.36 MiB | 19.1 MiB | 75.3 MiB (host process) |
-| Working set, after closing the last window | 1.27 MiB (tray) | 0 MiB (exits in 249 ms) | 0 MiB (exits in 94–331 ms) |
+| Working set, main window | 30.41 MiB (Settings window) | 19.1 MiB (toolbar) | 73.5 MiB (editor) |
+| Working set, overlay open (1920 × 1080) | 60.25 MiB | 19.1 MiB | 75.3 MiB (host process) |
+| Working set, after closing the last window | 1.21 MiB (tray) | 0 MiB (exits in 249 ms) | 0 MiB (exits in 94–331 ms) |
 | Private bytes, idle | 1.93 MiB (tray) | 3.93 MiB (toolbar) | starts on demand |
-| Private bytes, main window | 25.44 MiB (Settings window) | 3.93 MiB (toolbar) | 66.4 MiB (editor) |
-| Private bytes, overlay open (1920 × 1080) | 36.60 MiB | 3.95 MiB | 85.9 MiB (host process) |
+| Private bytes, main window | 24.76 MiB (Settings window) | 3.93 MiB (toolbar) | 66.4 MiB (editor) |
+| Private bytes, overlay open (1920 × 1080) | 36.45 MiB | 3.95 MiB | 85.9 MiB (host process) |
 | Idle CPU | 0.00% | 0.00% | 0.00% |
 | Video, GIF, OCR, QR | Yes | No | No |
 

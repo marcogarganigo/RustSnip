@@ -12,7 +12,7 @@ This note holds direction only. Work items live in `Planning/Tasks/`, and [[Dash
 
 ## Now
 
-- v0.1.0 is the published portable release, refreshed from current `main` after `b9fab6e` ([[v0.1.0]]): Settings apply and save at once, uploads, workflows and the QR generator removed, squared controls, signed 3.53 MiB exe, 1.92 MiB zip.
+- v0.1.0 is the published portable release, refreshed from current `main` after `b9fab6e` ([[v0.1.0]]): Settings apply and save at once, uploads, workflows and the QR generator removed, squared controls, Settings footer bar removed, transparent banner, signed 3.53 MiB exe, 1.86 MiB zip.
 - Work queue: `Planning/Tasks.base` on [[Dashboard]].
 
 ## Next

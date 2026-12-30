@@ -196,8 +196,6 @@ struct SettingsState {
     hist_scroll: f32,
     /// History layout: false = thumbnail grid (file manager), true = list.
     hist_view_list: bool,
-    status: String,
-    error: Option<String>,
     /// RustSnip logo shown on the About page (decoded once per process).
     logo: &'static image::RgbaImage,
     /// Top search box: query, cached result indexes (into SEARCH), selection.
@@ -242,8 +240,6 @@ fn win_size(s: f32) -> (i32, i32) {
 }
 
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
-/// Footer height in logical pixels.
-const FOOTER_H: f32 = 48.0;
 /// Settings page layout in logical pixels: centred column width, caption
 /// column, row heights (plain and with a description line), gaps, page header
 /// and section heading blocks.
@@ -328,8 +324,6 @@ pub fn open_settings_tab(tab: Tab) {
             hist: HistoryStore::default(),
             hist_scroll: 0.0,
             hist_view_list: false,
-            status: String::new(),
-            error: None,
             logo: logo_image(),
             search_query: String::new(),
             search_results: Vec::new(),
@@ -587,8 +581,6 @@ impl SettingsState {
         }
         app::suspend_hotkeys_for_capture();
         self.capturing = Some(key);
-        self.error = None;
-        self.status = "Press a shortcut · Backspace clears · Esc cancels".into();
     }
 
     fn cancel_capture(&mut self) {
@@ -616,7 +608,6 @@ impl SettingsState {
         let Some(key) = self.capturing else { return };
         if vk == VK_ESCAPE.0 as u32 {
             self.cancel_capture();
-            self.status = "Shortcut recording canceled.".into();
             return;
         }
         if Self::is_modifier_vk(vk) {
@@ -630,7 +621,7 @@ impl SettingsState {
                 Some(s) => s,
                 None => {
                     self.cancel_capture();
-                    self.error = Some("That key cannot be used.".into());
+                    crate::toast::show("Shortcut not changed", "That key cannot be used.", crate::toast::ToastKind::Warning);
                     return;
                 }
             }
@@ -652,14 +643,14 @@ impl SettingsState {
                     }
                     if let Some(d) = dup {
                         self.cancel_capture();
-                        self.error = Some(format!("{new_hk} is already used by {d}."));
+                        crate::toast::show("Shortcut not changed", &format!("{new_hk} is already used by {d}."), crate::toast::ToastKind::Warning);
                         return;
                     }
                 }
                 Ok(None) => {}
                 Err(e) => {
                     self.cancel_capture();
-                    self.error = Some(e);
+                    crate::toast::show("Shortcut not changed", &e, crate::toast::ToastKind::Warning);
                     return;
                 }
             }
@@ -667,12 +658,6 @@ impl SettingsState {
         self.draft.hotkeys.set(key, new_hk.clone());
         self.cancel_capture();
         self.dirty = true;
-        self.error = None;
-        self.status = if new_hk.is_empty() {
-            "Shortcut cleared.".into()
-        } else {
-            format!("Shortcut set to {new_hk}.")
-        };
     }
 
     // ---- applying and saving ----------------------------------------------
@@ -712,20 +697,10 @@ impl SettingsState {
                 self.theme = app::theme();
                 dark_titlebar(self.hwnd, self.theme.dark);
                 if let Some(e) = sys_error {
-                    self.status = String::new();
-                    self.error = Some(e.clone());
                     crate::toast::show("Saved with a warning", &e, crate::toast::ToastKind::Warning);
-                } else {
-                    self.status = if self.draft.default_screenshot_tool {
-                        "Saved · RustSnip now handles Print Screen".into()
-                    } else {
-                        "Saved".into()
-                    };
-                    self.error = None;
                 }
             }
             Err(e) => {
-                self.error = Some(format!("Could not save: {e}"));
                 crate::toast::show("Not saved", &e, crate::toast::ToastKind::Error);
             }
         }
@@ -1938,7 +1913,6 @@ impl SettingsState {
             self.cancel_capture();
             self.draft.hotkeys = HotkeysConfig::default();
             self.dirty = true;
-            self.status = "Shortcuts reset to defaults.".into();
         }
         y += r.h;
         let _ = y;
@@ -2311,7 +2285,6 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) -> bool {
         st.flash = None;
     }
 
-    let footer_h = FOOTER_H * s;
     let search_w = (560.0 * s).min(cw - 80.0 * s);
     let search_r = Rect::new((cw - search_w) * 0.5, 10.0 * s, search_w, 34.0 * s);
 
@@ -2367,7 +2340,7 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) -> bool {
 
         // ---- page area ----
         let page_y = bar_y + bar_h + 12.0 * s;
-        let page = Rect::new(22.0 * s, page_y, (cw - 44.0 * s).max(200.0 * s), (ch - footer_h - 6.0 * s - page_y).max(100.0 * s));
+        let page = Rect::new(22.0 * s, page_y, (cw - 44.0 * s).max(200.0 * s), (ch - 10.0 * s - page_y).max(100.0 * s));
         if st.tab == Tab::History {
             // History keeps its file-manager layout under the same page title.
             let hy = page.y + 4.0 * s;
@@ -2428,33 +2401,6 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) -> bool {
             }
         }
 
-        // ---- footer: status on the left, actions on the right ----
-        let fy = ch - footer_h;
-        ui.c.fill_rect(Rect::new(0.0, fy, cw, 1.0), theme.border);
-        let btn_h = 30.0 * s;
-        let by = fy + (footer_h - btn_h) * 0.5;
-        let close_r = Rect::new(cw - 22.0 * s - 84.0 * s, by, 84.0 * s, btn_h);
-        let hist_tab = st.tab == Tab::History;
-        let err_now = if hist_tab { st.hist.error.as_ref() } else { st.error.as_ref() };
-        let status_txt = if let Some(e) = err_now {
-            e.clone()
-        } else if hist_tab {
-            st.hist.status.clone()
-        } else {
-            st.status.clone()
-        };
-        if !status_txt.is_empty() {
-            let st_col = if err_now.is_some() { theme.danger } else { theme.text_secondary };
-            let avail = (close_r.x - 12.0 * s - 22.0 * s).max(80.0 * s);
-            let txt = ellipsize(ui.c, &status_txt, 12.0 * s, W_REGULAR, avail);
-            ui.c.text(&txt, Rect::new(22.0 * s, by, avail, btn_h), 12.0 * s, W_REGULAR, st_col, TAlign::Left, TVAlign::Middle, false);
-        }
-        // Text-only Close: the title bar already carries the X glyph.
-        if ui.button(close_r, "Close", ButtonKind::Ghost, true) {
-            unsafe {
-                let _ = PostMessageW(st.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
-        }
     }
 
     // Settings apply at once: save and notify the rest of the app at the end of
@@ -2634,7 +2580,6 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             if let Some(st) = state(hwnd) {
                 if st.capturing.is_some() {
                     st.cancel_capture();
-                    st.status = "Shortcut recording canceled.".into();
                     let _ = InvalidateRect(hwnd, None, false);
                 }
             }

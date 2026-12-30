@@ -43,19 +43,19 @@ Same PC (Windows 10 build 19045, 1920 × 1080 primary display at 100% scale), me
 
 ## Follow-up round: apply-at-once Settings and removals
 
-Later on 2026-12-30, on top of `b9fab6e`: Settings apply and save at once (Save button removed), uploads, workflows and the QR generator window were removed with the `Win32_Networking_WinHttp` feature, and the squared 34 × 18 switches and 4 px controls came back. Measured on the signed exe (same PC, medians of 3 runs; full method in [[BENCHMARK]]):
+Later on 2026-12-30, on top of `b9fab6e`: Settings apply and save at once (Save button removed), uploads, workflows and the QR generator window were removed with the `Win32_Networking_WinHttp` feature, and the squared 34 × 18 switches and 4 px controls came back. The final follow-up removed the Settings footer bar (status text, Close button and hairline, feedback now uses toasts) and rebuilt `assets/banner.png` with a transparent background. Measured on the final signed exe (same PC, medians of 3 runs; full method in [[BENCHMARK]]):
 
 | Metric | `b9fab6e` build | Follow-up build |
 | --- | ---: | ---: |
-| Exe size | 3.66 MiB (3,837,440 bytes) | 3.53 MiB (3,704,736 bytes, signed) |
-| Tool window visible | 21.0 ms (`--qr` window, 920 × 660) | 24.6 ms (`--settings` window, 1080 × 760) |
-| Tool window working set / private | 19.02 / 17.71 MiB | 30.78 / 25.44 MiB |
-| Fullscreen overlay ready | 29.6 ms | 25.4 ms |
-| Overlay working set / private | 60.39 / 36.43 MiB | 60.36 / 36.60 MiB |
+| Exe size | 3.66 MiB (3,837,440 bytes) | 3.53 MiB (3,702,176 bytes, signed) |
+| Tool window visible | 21.0 ms (`--qr` window, 920 × 660) | 20.0 ms (`--settings` window, 1080 × 760) |
+| Tool window working set / private | 19.02 / 17.71 MiB | 30.41 / 24.76 MiB |
+| Fullscreen overlay ready | 29.6 ms | 25.0 ms |
+| Overlay working set / private | 60.39 / 36.43 MiB | 60.25 / 36.45 MiB |
 | Idle working set / private | 0.28 / 1.95 MiB | 0.29 / 1.93 MiB |
-| After last window closes (5 s) working set / private | 1.25 / 4.96 MiB | 1.27 / 5.39 MiB |
+| After last window closes (5 s) working set / private | 1.25 / 4.96 MiB | 1.21 / 5.87 MiB |
 
-The tool-window row is not directly comparable: the QR generator window is gone, so the probe now opens the larger Settings window, which loads the History view. The smaller exe comes from the removed features and the dropped WinHttp feature; overlay and idle memory are unchanged within run-to-run noise.
+The tool-window row is not directly comparable: the QR generator window is gone, so the probe now opens the larger Settings window. The smaller exe comes from the removed features, the dropped WinHttp feature and the removed footer; overlay and idle memory are unchanged within run-to-run noise.
 
 ## Rejected: `opt-level = "z"`
 

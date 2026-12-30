@@ -31,7 +31,8 @@ The released `rustsnip.exe` had no Authenticode signature, so Windows showed the
 ## Consequences
 
 - The signature is valid on this PC (certificate trusted). On other PCs Windows still shows an unknown publisher until the certificate is trusted there or the exe is signed with a CA-issued code-signing certificate. SmartScreen reputation is not gained.
-- The signed exe is 3,704,736 bytes, 1,440 bytes more than the unsigned build ([[BENCHMARK]]).
+- Microsoft Defender SmartScreen still shows "Windows protected your PC" ("PC protetto da Windows") for the downloaded zip or exe, on this PC too, because a self-signed certificate has no reputation. The publisher line shows Marco Garganigo, which proves the signature is present. On this PC the user chooses "Run anyway" once, or removes the Mark-of-the-Web (`Unblock-File` on the zip or exe); only a CA-issued OV/EV code-signing certificate removes the prompt on every PC.
+- The signed exe is 3,702,176 bytes, 1,440 bytes more than the unsigned build ([[BENCHMARK]]).
 - If the certificate expires or is lost, create a new one, replace the trusted certificate and re-sign following the steps in this ADR.
 - Signature checks pass only while the exe is not modified after signing (the zip stores it as-is).
 

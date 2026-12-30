@@ -28,7 +28,7 @@ Use GDI `BitBlt` for one-shot snapshots and a reusable region capturer for recor
 ## Consequences
 
 - No D3D11/DXGI code remains in the capture path or the README technology list.
-- Overlay and snapshot cost measured after the change: overlay ready 25.4 ms, 60.36 MiB working set at 1920 × 1080 ([[BENCHMARK]]); without `RUSTSNIP_TEST_PRIMARY=1` the overlay spans the virtual desktop.
+- Overlay and snapshot cost measured after the change: overlay ready 25.0 ms, 60.25 MiB working set at 1920 × 1080 ([[BENCHMARK]]); without `RUSTSNIP_TEST_PRIMARY=1` the overlay spans the virtual desktop.
 
 ## Alternatives considered
 

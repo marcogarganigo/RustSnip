@@ -14,7 +14,7 @@ RustSnip is a ShareX-style screen capture suite for Windows 10 and 11, written i
 - Repository: <https://github.com/marcogarganigo/RustSnip>
 - Licence: MIT (see `LICENSE`)
 - Version in `Cargo.toml`: `0.1.0`
-- Latest published release: [[v0.1.0]] (portable zip, 1.92 MiB, signed exe)
+- Latest published release: [[v0.1.0]] (portable zip, 1.86 MiB, signed exe)
 
 ## Vision and philosophy
 
@@ -51,7 +51,7 @@ There are no open bug reports in the repository today; known weak spots are list
 | Installed (no `portable.flag`) | `%LOCALAPPDATA%\RustSnip` (`config.json`, `history.db`, `rustsnip.log`) | `%USERPROFILE%\Pictures\RustSnip` |
 | Portable (`--portable` or `portable.flag` next to the exe) | `RustSnipData` next to the exe | `RustSnipData\Captures` |
 
-- The release zip (`RustSnip-v0.1.0-portable-win64.zip`, 1.92 MiB, 2,007,958 bytes) holds `rustsnip.exe` (3.53 MiB, 3,704,736 bytes, signed), an empty `portable.flag`, `LICENSE` and `README.txt`. See [[ADR-0009-portable-zip-distribution]], [[ADR-0013-code-signing-self-signed]] and [[v0.1.0]].
+- The release zip (`RustSnip-v0.1.0-portable-win64.zip`, 1.86 MiB, 1,948,911 bytes) holds `rustsnip.exe` (3.53 MiB, 3,702,176 bytes, signed), an empty `portable.flag`, `LICENSE` and `README.txt`. See [[ADR-0009-portable-zip-distribution]], [[ADR-0013-code-signing-self-signed]] and [[v0.1.0]].
 - `main` is the released v0.1.0 source; the signed exe is 3.53 MiB. See [[Roadmap]].
 - Startup behaviour, idle release and shortcuts: [[Platform-and-Shell]].
 

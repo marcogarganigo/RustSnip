@@ -21,7 +21,7 @@ Parse and run the CLI command before the tray icon, keyboard hook and hotkeys ar
 
 ## Why
 
-- A tool window (Settings) is visible in 24.6 ms from a fresh process (21.0 ms for the QR generator window on the `b9fab6e` build; the QR generator was removed in v0.1.0, [[BENCHMARK]]).
+- A tool window (Settings) is visible in 20.0 ms from a fresh process (21.0 ms for the QR generator window on the `b9fab6e` build; the QR generator was removed in v0.1.0, [[BENCHMARK]]).
 - Scripts and shortcuts get a fast path with no tray setup when the process is not already running.
 
 ## Consequences

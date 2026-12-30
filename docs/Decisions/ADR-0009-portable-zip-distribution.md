@@ -17,13 +17,13 @@ RustSnip is a small native tool; an installer, admin rights or a runtime would w
 
 ## Decision
 
-Ship a single portable zip (`RustSnip-v0.1.0-portable-win64.zip`, 1.92 MiB) with `rustsnip.exe` (3.53 MiB, signed, in the current v0.1.0 package), an empty `portable.flag`, `LICENSE` and `README.txt`. With `portable.flag` (or `--portable`) config, history and captures live in `RustSnipData` next to the exe; without it RustSnip uses `%LOCALAPPDATA%\RustSnip` and `%USERPROFILE%\Pictures\RustSnip`.
+Ship a single portable zip (`RustSnip-v0.1.0-portable-win64.zip`, 1.86 MiB, 1,948,911 bytes) with `rustsnip.exe` (3.53 MiB, 3,702,176 bytes, signed, in the current v0.1.0 package), an empty `portable.flag`, `LICENSE` and `README.txt`. With `portable.flag` (or `--portable`) config, history and captures live in `RustSnipData` next to the exe; without it RustSnip uses `%LOCALAPPDATA%\RustSnip` and `%USERPROFILE%\Pictures\RustSnip`.
 
 ## Why
 
 - No installer, no admin rights, no runtime; unzip and run.
 - Portable data keeps Config, History and captures together, easy to move or remove.
-- A tiny download (1.92 MiB) next to much larger competitors ([[BENCHMARK]]).
+- A tiny download (1.86 MiB) next to much larger competitors ([[BENCHMARK]]).
 
 ## Consequences
 

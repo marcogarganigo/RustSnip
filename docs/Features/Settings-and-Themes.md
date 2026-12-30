@@ -31,7 +31,7 @@ The main RustSnip window (Settings and History), the visual style and the tray s
 - **Controls:** squared switches (34 × 18 px track, 12 px knob, 4 px radius; whole row clickable), segmented controls, sliders, 4 px text inputs and chevron rows for folders. Dropdown selects were removed with the workflow editor.
 - **Appearance page:** three theme preview cards (System, Light, Dark) with a small drawn window preview; the active card has an accent border.
 - **Keyboard:** Enter commits the focused field; Esc clears a search or field focus, then closes the window; Ctrl+V pastes into the focused field. A click elsewhere also commits the focused field.
-- **Footer:** status text on the left, Close on the right. Every change applies and saves at once: switches, tabs, segments, sliders and theme cards apply in the same frame, text and number fields on Enter or when they lose focus, and the footer shows "Saved" (or an error). There is no Save button and no unsaved marker. History keeps its folder-style toolbar and Close.
+- **No footer:** there is no bottom bar (no status text and no Close button); the page area runs to the bottom edge of the window and the window closes from the title-bar X or Esc. Every change applies and saves at once: switches, tabs, segments, sliders and theme cards apply in the same frame, text and number fields on Enter or when they lose focus. There is no Save button and no unsaved marker. Warnings, refused shortcuts and save errors show as toasts; History keeps its folder-style toolbar, and its actions (copy, save a copy, delete, OCR errors) confirm with toasts too.
 
 ## Pages
 

@@ -42,8 +42,8 @@ cargo clippy
 
 ## Current state (2026-12-30)
 
-- v0.1.0 portable zip refreshed from current `main` (commit after `b9fab6e`, 2026-12-30): Settings apply and save at once, uploads/workflows/QR generator removed, squared controls, signed exe.
-- Current benchmark ([[BENCHMARK]]): exe 3.53 MiB (signed); Settings window 24.6 ms; fullscreen overlay 25.4 ms; idle 0.29 MiB WS / 1.93 MiB private; Settings window 30.78 / 25.44 MiB; overlay 60.36 / 36.60 MiB; after close 1.27 / 5.39 MiB; CPU 0.00%; OCR word F1 88.9–100%; 4K OCR 5.14 s.
+- v0.1.0 portable zip refreshed from current `main` (commit after `b9fab6e`, 2026-12-30): Settings apply and save at once, uploads/workflows/QR generator removed, squared controls, Settings footer bar removed, `assets/banner.png` rebuilt as a transparent 1280 × 400 RGBA image with the group centred, signed exe.
+- Current benchmark ([[BENCHMARK]]): exe 3.53 MiB (signed); zip 1.86 MiB; Settings window 20.0 ms; fullscreen overlay 25.0 ms; idle 0.29 MiB WS / 1.93 MiB private; Settings window 30.41 / 24.76 MiB; overlay 60.25 / 36.45 MiB; after close 1.21 / 5.87 MiB; CPU 0.00%; OCR word F1 88.9–100%; 4K OCR 5.14 s.
 - Open tasks: [[T-002-4k-ocr-punctuation]], [[T-003-multi-monitor-overlay-scope]]. Open bugs: none.
 
 ## Map

@@ -22,16 +22,16 @@ Direct2D rendered through a D3D11/DXGI hardware device. Every window loaded the 
 ## Why
 
 - Removes the GPU driver from the process (measured in [[Optimization-2026-12-30]]):
-  - Overlay ready: 213.1 ms → 25.4 ms.
+  - Overlay ready: 213.1 ms → 25.0 ms.
   - Tool window working set / private: 33.14 / 53.63 MiB → 19.02 / 17.71 MiB (QR generator window on the `b9fab6e` build; the follow-up measures the Settings window, [[BENCHMARK]]).
-  - Overlay private bytes: 104.67 MiB → 36.60 MiB.
-  - Private bytes after closing the last window: 45.90 MiB → 5.39 MiB.
+  - Overlay private bytes: 104.67 MiB → 36.45 MiB.
+  - Private bytes after closing the last window: 45.90 MiB → 5.87 MiB.
 - Still uses Direct2D and DirectWrite for anti-aliased geometry and text quality; CPU is idle at rest (0.00%).
 
 ## Consequences
 
 - Rendering is rasterized on the CPU (acceptable for RustSnip's window sizes).
-- Direct2D returns software bitmap buffers a few seconds after a window closes: private bytes settle at 5.39 MiB 5 s after the close on the current build (4.96 MiB on `b9fab6e`, with 13.7 MiB still held at 1.2 s).
+- Direct2D returns software bitmap buffers a few seconds after a window closes: private bytes settle at 5.87 MiB 5 s after the close on the current build (4.96 MiB on `b9fab6e`, with 13.7 MiB still held at 1.2 s).
 - Idle release must be called when the last window is destroyed (`on_ui_window_destroyed`).
 
 ## Alternatives considered

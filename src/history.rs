@@ -106,7 +106,6 @@ pub struct HistoryStore {
     pub confirm_delete: Option<i64>,
     pub thumbs: HashMap<i64, Option<RgbaImage>>,
     pub drop_key: Option<u64>,
-    pub status: String,
     pub error: Option<String>,
     /// Bumped whenever the record list is replaced or shrinks.
     gen: u64,
@@ -124,7 +123,6 @@ impl Default for HistoryStore {
             confirm_delete: None,
             thumbs: HashMap::new(),
             drop_key: None,
-            status: String::new(),
             error: None,
             gen: 0,
             cache: RefCell::new(FilterCache::default()),
@@ -236,7 +234,6 @@ impl HistoryStore {
     pub fn select(&mut self, id: i64) {
         if self.selected != Some(id) {
             self.confirm_delete = None;
-            self.error = None;
         }
         self.selected = Some(id);
     }
@@ -245,27 +242,21 @@ impl HistoryStore {
         let Some(rec) = self.selected_record().cloned() else { return };
         let path = Path::new(&rec.path);
         if !path.exists() {
-            self.error = Some("File no longer exists.".into());
+            crate::toast::show("Copy failed", "File no longer exists.", crate::toast::ToastKind::Error);
             return;
         }
         if rec.kind == "image" {
             match crate::imaging::decode_file(path) {
                 Ok(img) => match clipboard::copy_image(&img) {
-                    Ok(()) => {
-                        self.status = "Image copied to clipboard".into();
-                        self.error = None;
-                    }
-                    Err(e) => self.error = Some(format!("Clipboard error: {e}")),
+                    Ok(()) => crate::toast::show("Copied", "Image copied to clipboard", crate::toast::ToastKind::Success),
+                    Err(e) => crate::toast::show("Copy failed", &format!("Clipboard error: {e}"), crate::toast::ToastKind::Error),
                 },
-                Err(e) => self.error = Some(format!("Could not decode image: {e}")),
+                Err(e) => crate::toast::show("Copy failed", &format!("Could not decode image: {e}"), crate::toast::ToastKind::Error),
             }
         } else {
             match clipboard::copy_text(&rec.path) {
-                Ok(()) => {
-                    self.status = "File path copied to clipboard".into();
-                    self.error = None;
-                }
-                Err(e) => self.error = Some(format!("Clipboard error: {e}")),
+                Ok(()) => crate::toast::show("Copied", "File path copied to clipboard", crate::toast::ToastKind::Success),
+                Err(e) => crate::toast::show("Copy failed", &format!("Clipboard error: {e}"), crate::toast::ToastKind::Error),
             }
         }
     }
@@ -274,7 +265,7 @@ impl HistoryStore {
         let Some(rec) = self.selected_record().cloned() else { return };
         let src = Path::new(&rec.path);
         if !src.exists() {
-            self.error = Some("File no longer exists.".into());
+            crate::toast::show("Save failed", "File no longer exists.", crate::toast::ToastKind::Error);
             return;
         }
         let ext = src.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_else(|| "png".into());
@@ -291,70 +282,53 @@ impl HistoryStore {
         let dir = app::paths().effective_save_dir(&app::cfg());
         let Some(dest) = save_file_dialog(hwnd.0 as isize, "Save a copy", &pairs, &ext, &default_name, Some(&dir)) else { return };
         match std::fs::copy(src, &dest) {
-            Ok(bytes) => {
-                self.status = format!("Saved a copy ({})", crate::util::format_bytes(bytes));
-                self.error = None;
-                crate::toast::show("Saved a copy", &dest.to_string_lossy(), crate::toast::ToastKind::Success);
-            }
-            Err(e) => {
-                self.error = Some(format!("Save failed: {e}"));
-                crate::toast::show("Save failed", &e.to_string(), crate::toast::ToastKind::Error);
-            }
+            Ok(_) => crate::toast::show("Saved a copy", &dest.to_string_lossy(), crate::toast::ToastKind::Success),
+            Err(e) => crate::toast::show("Save failed", &e.to_string(), crate::toast::ToastKind::Error),
         }
     }
 
     pub fn act_ocr(&mut self) {
         let Some(rec) = self.selected_record().cloned() else { return };
         if rec.kind != "image" {
-            self.error = Some("OCR works on images only.".into());
+            crate::toast::show("OCR failed", "OCR works on images only.", crate::toast::ToastKind::Error);
             return;
         }
         let path = Path::new(&rec.path);
         if !path.exists() {
-            self.error = Some("File no longer exists.".into());
+            crate::toast::show("OCR failed", "File no longer exists.", crate::toast::ToastKind::Error);
             return;
         }
         match crate::imaging::decode_file(path) {
-            Ok(img) => {
-                crate::pipeline::ocr_async(img, true);
-                self.status = "Reading text…".into();
-                self.error = None;
-            }
-            Err(e) => self.error = Some(format!("Could not open image: {e}")),
+            Ok(img) => crate::pipeline::ocr_async(img, true),
+            Err(e) => crate::toast::show("OCR failed", &format!("Could not open image: {e}"), crate::toast::ToastKind::Error),
         }
     }
 
     pub fn act_open_file(&mut self) {
         let Some(rec) = self.selected_record().cloned() else { return };
         if !Path::new(&rec.path).exists() {
-            self.error = Some("File no longer exists.".into());
+            crate::toast::show("Open failed", "File no longer exists.", crate::toast::ToastKind::Error);
             return;
         }
-        if shell_open_path(&rec.path) {
-            self.error = None;
-        } else {
-            self.error = Some("Windows could not open the file.".into());
+        if !shell_open_path(&rec.path) {
+            crate::toast::show("Open failed", "Windows could not open the file.", crate::toast::ToastKind::Error);
         }
     }
 
     pub fn act_reveal(&mut self) {
         let Some(rec) = self.selected_record().cloned() else { return };
         if !Path::new(&rec.path).exists() {
-            self.error = Some("File no longer exists.".into());
+            crate::toast::show("Reveal failed", "File no longer exists.", crate::toast::ToastKind::Error);
             return;
         }
-        if reveal_in_explorer(Path::new(&rec.path)) {
-            self.error = None;
-        }
+        let _ = reveal_in_explorer(Path::new(&rec.path));
     }
 
     pub fn act_open_folder(&mut self) {
         let dir = app::paths().effective_save_dir(&app::cfg());
         let _ = std::fs::create_dir_all(&dir);
-        if shell_open_path(&dir.to_string_lossy()) {
-            self.error = None;
-        } else {
-            self.error = Some("Could not open the folder.".into());
+        if !shell_open_path(&dir.to_string_lossy()) {
+            crate::toast::show("Could not open the folder", "", crate::toast::ToastKind::Error);
         }
     }
 
@@ -362,7 +336,6 @@ impl HistoryStore {
         let Some(id) = self.selected else { return };
         if self.confirm_delete != Some(id) {
             self.confirm_delete = Some(id);
-            self.status = "Click Delete again to remove it. The file is kept.".into();
             return;
         }
         let paths = app::paths();
@@ -374,13 +347,12 @@ impl HistoryStore {
                 self.selected = None;
                 self.confirm_delete = None;
                 self.total = self.total.saturating_sub(1);
-                self.status = "Removed from history".into();
-                self.error = None;
                 self.gen = self.gen.wrapping_add(1);
                 app::notify_history_changed();
+                crate::toast::show("Removed from history", "The file is kept.", crate::toast::ToastKind::Info);
             }
             Err(e) => {
-                self.error = Some(format!("Delete failed: {e}"));
+                crate::toast::show("Delete failed", &e.to_string(), crate::toast::ToastKind::Error);
             }
         }
     }

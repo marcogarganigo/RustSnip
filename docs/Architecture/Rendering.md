@@ -42,7 +42,7 @@ flowchart LR
 
 ## Idle release
 
-When the last UI window closes, `on_ui_window_destroyed` drops the Direct2D/DirectWrite factories, text-layout caches and the capture frame, then trims the working set. The working set falls back to 1.27 MiB; private bytes settle at 5.39 MiB 5 s after the close, because Direct2D returns its software bitmap buffers on its own schedule (on the earlier build: about 13.7 MiB at 1.2 s and 4.96 MiB once settled). Measured numbers: [[BENCHMARK]], [[Optimization-2026-12-30]].
+When the last UI window closes, `on_ui_window_destroyed` drops the Direct2D/DirectWrite factories, text-layout caches and the capture frame, then trims the working set. The working set falls back to 1.21 MiB; private bytes settle at 5.87 MiB 5 s after the close, because Direct2D returns its software bitmap buffers on its own schedule (on the earlier build: about 13.7 MiB at 1.2 s and 4.96 MiB once settled). Measured numbers: [[BENCHMARK]], [[Optimization-2026-12-30]].
 
 ## Related
 

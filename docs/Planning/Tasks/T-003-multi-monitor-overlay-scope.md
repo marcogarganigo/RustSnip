@@ -19,7 +19,7 @@ Decide whether the fullscreen overlay should keep covering the whole virtual des
 
 ## Why
 
-Without `RUSTSNIP_TEST_PRIMARY=1` the overlay spans every display. With a 2560 × 1440 second display on (5760 × 1440 virtual desktop) the benchmark probe measured 177 ms to ready, 254 MiB working set and 156 MiB private bytes, against 25.4 ms and 60.36 / 36.60 MiB on a single 1920 × 1080 display ([[BENCHMARK]]).
+Without `RUSTSNIP_TEST_PRIMARY=1` the overlay spans every display. With a 2560 × 1440 second display on (5760 × 1440 virtual desktop) the benchmark probe measured 177 ms to ready, 254 MiB working set and 156 MiB private bytes, against 25.0 ms and 60.25 / 36.45 MiB on a single 1920 × 1080 display ([[BENCHMARK]]).
 
 ## Done when
 
