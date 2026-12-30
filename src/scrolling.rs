@@ -4,7 +4,6 @@
 
 use crate::app;
 use crate::capture::{self, GdiCapturer};
-use crate::config::Tasks;
 use crate::gfx::{Canvas, RenderError, Surface, TAlign, TVAlign, W_MEDIUM, W_SEMIBOLD};
 use crate::icons::{draw_icon, Icon};
 use crate::imaging;
@@ -38,8 +37,6 @@ struct ScrollState {
     orig_cursor: (i32, i32),
     finish: Option<Result<RgbaImage, String>>,
     mouse: Point,
-    auto_tasks: Option<Tasks>,
-    auto_dest: String,
 }
 
 pub fn register(icon: HICON) {
@@ -63,10 +60,6 @@ fn bar_size(s: f32) -> (i32, i32) {
 }
 
 pub fn start_scrolling(rect: IntRect) {
-    start_scrolling_with(rect, None, String::new());
-}
-
-pub fn start_scrolling_with(rect: IntRect, tasks: Option<Tasks>, dest: String) {
     if rect.w < 32 || rect.h < 32 {
         crate::toast::show("Scrolling capture", "The selected area is too small to scroll-capture.", crate::toast::ToastKind::Warning);
         return;
@@ -105,8 +98,6 @@ pub fn start_scrolling_with(rect: IntRect, tasks: Option<Tasks>, dest: String) {
         orig_cursor,
         finish: None,
         mouse: Point::new(-1000.0, -1000.0),
-        auto_tasks: tasks,
-        auto_dest: dest,
     });
     let raw = Box::into_raw(st);
     let class_w = crate::util::wide(CLASS_SCROLLING);
@@ -237,12 +228,11 @@ fn run_scroll_capture(rect: IntRect, cancel: Arc<AtomicBool>, frame_count: Arc<A
     Ok(stitched.image)
 }
 
-fn finish_scrolling(outcome: Result<RgbaImage, String>, tasks: Option<Tasks>, dest: &str) {
+fn finish_scrolling(outcome: Result<RgbaImage, String>) {
     match outcome {
         Ok(img) => {
             let cfg = app::cfg();
-            let t = tasks.unwrap_or(cfg.quick_tasks);
-            app::finish_image_tasks(img, &t, dest, "scrolling");
+            app::finish_image_tasks(img, &cfg.quick_tasks, "scrolling");
         }
         Err(e) => {
             crate::toast::show("Scrolling capture", &e, crate::toast::ToastKind::Info);
@@ -376,15 +366,13 @@ unsafe extern "system" fn scroll_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             if !ptr.is_null() {
                 let mut st = Box::from_raw(ptr);
                 let finish = st.finish.take();
-                let auto_tasks = st.auto_tasks.take();
-                let auto_dest = std::mem::take(&mut st.auto_dest);
                 set_cursor_position(st.orig_cursor.0, st.orig_cursor.1);
                 st.surface.clear_images();
                 drop(st);
                 ACTIVE.store(false, Ordering::SeqCst);
                 crate::app::on_ui_window_destroyed(hwnd.0 as isize);
                 if let Some(out) = finish {
-                    finish_scrolling(out, auto_tasks, &auto_dest);
+                    finish_scrolling(out);
                 }
             }
             LRESULT(0)

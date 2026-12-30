@@ -1,17 +1,16 @@
 //! Post-capture pipeline: saving, thumbnail generation, history insertion,
-//! uploads, OCR and QR scanning. Slow work runs on short-lived worker threads
+//! OCR and QR scanning. Slow work runs on short-lived worker threads
 //! and reports back to the host window with boxed payloads.
 
 use crate::app::post_boxed;
 use crate::config::{unique_output_path, Config, Paths};
 use crate::platform::WM_APP_BASE;
 use crate::util::unix_secs;
-use crate::{clipboard, db, imaging, ocr, qr, upload};
+use crate::{db, imaging, ocr, qr};
 use image::RgbaImage;
 use std::path::{Path, PathBuf};
 
 pub const WM_SAVE_DONE: u32 = WM_APP_BASE + 10;
-pub const WM_UPLOAD_DONE: u32 = WM_APP_BASE + 11;
 pub const WM_OCR_DONE: u32 = WM_APP_BASE + 12;
 pub const WM_QR_DONE: u32 = WM_APP_BASE + 13;
 pub const WM_MEDIA_DONE: u32 = WM_APP_BASE + 14;
@@ -31,21 +30,6 @@ pub struct SaveDone {
     pub outcome: Result<PathBuf, String>,
     pub source: String,
     pub silent: bool,
-}
-
-#[derive(Debug)]
-pub struct UploadOutcome {
-    pub url: String,
-    pub saved_path: Option<PathBuf>,
-}
-
-#[derive(Debug)]
-pub struct UploadDone {
-    pub outcome: Result<UploadOutcome, String>,
-    pub dest_name: String,
-    pub copy_url: bool,
-    pub notify: bool,
-    pub source: String,
 }
 
 #[derive(Debug)]
@@ -151,45 +135,6 @@ pub fn save_async(img: RgbaImage, cfg: Config, paths: Paths, source: &str, silen
     });
 }
 
-/// File name for an upload that is not saved locally: the bytes are always PNG.
-fn default_upload_name(cfg: &Config) -> String {
-    unique_output_path(Path::new("."), &cfg.file_name_pattern, "png")
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "RustSnip.png".to_string())
-}
-
-/// Save locally if requested, upload, and report back to the host. The host
-/// copies the URL if `copy_url` is set.
-pub fn upload_async(img: RgbaImage, cfg: Config, paths: Paths, dest_id: String, save_local: bool, copy_url: bool, notify: bool, source: &str) {
-    let src = source.to_string();
-    std::thread::spawn(move || {
-        let dest = upload::resolve_destination(&cfg, &dest_id);
-        let dest_name = dest.map(|d| d.name.clone()).unwrap_or_default();
-        let mut saved_path: Option<PathBuf> = None;
-        let outcome = (|| -> Result<UploadOutcome, String> {
-            let dest = dest.ok_or_else(|| "No upload destination is enabled. Add one in the Uploads tab.".to_string())?;
-            let (file_name, bytes) = if save_local {
-                let saved = save_capture_sync(&img, &cfg, &paths, &src)?;
-                let name = saved.path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "capture.png".into());
-                let data = std::fs::read(&saved.path).map_err(|e| format!("Read saved file: {e}"))?;
-                saved_path = Some(saved.path);
-                (name, data)
-            } else {
-                let data = imaging::encode_png(&img)?;
-                (default_upload_name(&cfg), data)
-            };
-            let url = upload::upload_image(&cfg, &paths, dest, &file_name, &bytes, saved_path.as_deref())?;
-            Ok(UploadOutcome { url, saved_path: saved_path.clone() })
-        })();
-        let notify_hist = saved_path.is_some();
-        post_boxed(WM_UPLOAD_DONE, Box::new(UploadDone { outcome, dest_name, copy_url, notify, source: src }));
-        if notify_hist {
-            crate::app::notify_history_changed();
-        }
-    });
-}
-
 pub fn ocr_async(img: RgbaImage, copy: bool) {
     std::thread::spawn(move || {
         let outcome = ocr::recognize_image(&img).and_then(|t| if t.trim().is_empty() { Err("No text found.".to_string()) } else { Ok(t) });
@@ -223,11 +168,4 @@ pub fn finish_media(kind: MediaKind, outcome: Result<PathBuf, String>, detail: S
     if changed {
         crate::app::notify_history_changed();
     }
-}
-
-// clipboard is used by the host when uploads complete; re-export to keep the
-// dependency explicit here for tests and callers.
-#[allow(dead_code)]
-pub fn copy_text_for_upload(url: &str) -> Result<(), String> {
-    clipboard::copy_text(url)
 }

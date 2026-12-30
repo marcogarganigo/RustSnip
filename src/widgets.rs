@@ -89,6 +89,13 @@ pub enum IconButtonKind {
     Accent,
 }
 
+/// Result of a click on the Settings search box.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct SearchOutcome {
+    pub clicked: bool,
+    pub cleared: bool,
+}
+
 pub struct Ctx<'a, 'b> {
     pub c: &'a mut Canvas<'b>,
     pub input: &'a mut UiInput,
@@ -479,15 +486,17 @@ impl<'a, 'b> Ctx<'a, 'b> {
         result
     }
 
-    /// Navigation tab (sidebar row). Returns true when clicked.
+    /// Top tab (icon + label). The active tab is a squared chip inside the
+    /// tab bar; returns true when clicked.
     pub fn tab(&mut self, rect: Rect, icon: Icon, label: &str, active: bool) -> bool {
         let s = self.s;
         let hover = self.hover(rect);
-        // Active row: raised neutral chip with an orange icon. No coloured fill.
+        let rad = R_MD * s;
         if active {
-            self.c.fill_round(rect, R_MD * s, self.theme.surface);
+            self.c.fill_round(rect, rad, self.theme.surface);
+            self.c.stroke_round(rect.inset(0.5), (R_MD - 0.5).max(1.0) * s, self.theme.border_strong, 1.0);
         } else if hover {
-            self.c.fill_round(rect, R_MD * s, self.theme.surface_hover);
+            self.c.fill_round(rect, rad, self.theme.surface_hover);
         }
         let ic = if active {
             self.theme.accent
@@ -497,19 +506,123 @@ impl<'a, 'b> Ctx<'a, 'b> {
             self.theme.text_secondary
         };
         let tc = if active || hover { self.theme.text } else { self.theme.text_secondary };
-        let isz = 16.0 * s;
-        draw_icon(self.c, icon, Rect::new(rect.x + 12.0 * s, rect.y + (rect.h - isz) * 0.5, isz, isz), ic, 1.0);
+        let isz = 15.0 * s;
+        let tw = self.c.measure_text(label, 12.5 * s, if active { W_SEMIBOLD } else { W_MEDIUM }).0;
+        let total = isz + 6.0 * s + tw;
+        let start = rect.x + (rect.w - total).max(0.0) * 0.5;
+        draw_icon(self.c, icon, Rect::new(start, rect.y + (rect.h - isz) * 0.5, isz, isz), ic, 1.0);
         self.c.text(
             label,
-            Rect::new(rect.x + 38.0 * s, rect.y, rect.w - 46.0 * s, rect.h),
-            T_BODY * s,
+            Rect::new(start + isz + 6.0 * s, rect.y, tw + 2.0 * s, rect.h),
+            12.5 * s,
             if active { W_SEMIBOLD } else { W_MEDIUM },
             tc,
             TAlign::Left,
             TVAlign::Middle,
             false,
         );
+        if rect.contains(self.input.mouse) {
+            self.input.cursor = CursorKind::Hand;
+        }
         self.clicked(rect)
+    }
+
+    /// Squared switch: 34x18 track with a 12 px knob, 4 px radius (the RustSnip
+    /// look from before the redesign). Draws only; the caller owns the hit area
+    /// so a whole settings row can be clickable.
+    pub fn switch_control(&mut self, track: Rect, on: bool, hover: bool, enabled: bool) {
+        self.draw_switch(track, on, hover, enabled);
+    }
+
+    /// Standalone squared switch: draws the track centred in `rect` and reports
+    /// a click on the whole rect.
+    pub fn switch(&mut self, rect: Rect, on: bool, enabled: bool) -> bool {
+        let s = self.s;
+        let w = 34.0 * s;
+        let h = 18.0 * s;
+        let track = Rect::new(rect.x + (rect.w - w) * 0.5, rect.y + (rect.h - h) * 0.5, w, h);
+        let hover = enabled && self.hover(rect);
+        self.switch_control(track, on, hover, enabled);
+        enabled && self.clicked(rect)
+    }
+
+    /// Search field at the top of the Settings window: magnifier icon, text, a
+    /// `/` keycap when empty and unfocused, and an X clear button when it has
+    /// text. Returns what happened on this click.
+    pub fn search_box(&mut self, rect: Rect, text: &str, focused: bool, placeholder: &str) -> SearchOutcome {
+        let s = self.s;
+        let hover = self.hover(rect);
+        let rad = R_MD * s;
+        let border = if focused {
+            self.theme.accent
+        } else if hover {
+            self.theme.border_strong
+        } else {
+            self.theme.border
+        };
+        self.c.fill_round(rect, rad, self.theme.input_bg);
+        self.c.stroke_round(rect.inset(0.5), (R_MD - 0.5).max(1.0) * s, border, if focused { 1.5 } else { 1.0 });
+        let isz = 15.0 * s;
+        draw_icon(
+            self.c,
+            Icon::Search,
+            Rect::new(rect.x + 11.0 * s, rect.y + (rect.h - isz) * 0.5, isz, isz),
+            if focused { self.theme.accent } else { self.theme.text_secondary },
+            1.0,
+        );
+        let text_x = rect.x + 34.0 * s;
+        let acc_w = 26.0 * s;
+        let inner = Rect::new(text_x, rect.y, (rect.right() - 6.0 * s - acc_w - text_x).max(20.0 * s), rect.h);
+        let fs = T_BODY * s;
+        self.c.push_clip(inner);
+        if text.is_empty() && !focused {
+            self.c.label(placeholder, inner, fs, self.theme.text_disabled);
+        } else {
+            let (tw, _) = self.c.measure_text(text, fs, W_REGULAR);
+            let scroll = if tw > inner.w - 2.0 { tw - (inner.w - 2.0) } else { 0.0 };
+            let tr = Rect::new(inner.x - scroll, rect.y, inner.w + scroll + 4.0, rect.h);
+            self.c.label(text, tr, fs, self.theme.text);
+            if focused {
+                let caret_x = (inner.x + tw - scroll + 1.0).clamp(inner.x, inner.right() - 1.0);
+                self.c.fill_rect(
+                    Rect::new(caret_x, rect.y + 9.0 * s, (1.5 * s).max(1.0), rect.h - 18.0 * s),
+                    self.theme.accent,
+                );
+            }
+        }
+        self.c.pop_clip();
+        let mut out = SearchOutcome::default();
+        if !text.is_empty() {
+            let cr = Rect::new(rect.right() - 6.0 * s - 24.0 * s, rect.y + (rect.h - 24.0 * s) * 0.5, 24.0 * s, 24.0 * s);
+            let chov = cr.contains(self.input.mouse);
+            if chov {
+                self.c.fill_round(cr, R_MD * s, self.theme.surface_hover);
+                self.input.cursor = CursorKind::Hand;
+            }
+            let xsz = 13.0 * s;
+            draw_icon(
+                self.c,
+                Icon::Close,
+                Rect::new(cr.x + (cr.w - xsz) * 0.5, cr.y + (cr.h - xsz) * 0.5, xsz, xsz),
+                if chov { self.theme.text } else { self.theme.text_secondary },
+                1.0,
+            );
+            if self.clicked(cr) {
+                out.cleared = true;
+            }
+        } else if !focused {
+            let kr = Rect::new(rect.right() - 8.0 * s - 20.0 * s, rect.y + (rect.h - 20.0 * s) * 0.5, 20.0 * s, 20.0 * s);
+            self.c.fill_round(kr, R_MD * s, self.theme.surface);
+            self.c.stroke_round(kr.inset(0.5), (R_MD - 0.5) * s, self.theme.border_strong, 1.0);
+            self.c.center_text("/", kr, T_TINY * s, W_SEMIBOLD, self.theme.text_secondary);
+        }
+        if rect.contains(self.input.mouse) && !out.cleared {
+            self.input.cursor = CursorKind::IBeam;
+        }
+        if self.clicked(rect) {
+            out.clicked = true;
+        }
+        out
     }
 
     /// Draw a text input. Returns true if the field was clicked (focus request).

@@ -1,13 +1,13 @@
-//! Main RustSnip window: capture history plus five simple pages (Capture,
-//! Video, Shortcuts, Advanced and About). It uses a custom drawn frame (own
-//! title bar with the app logo, minimise, maximise and close buttons) instead
-//! of the native Windows caption.
+//! Main RustSnip window: capture history plus the settings pages (Capture,
+//! Video, Appearance, Shortcuts and About). Top search box with a `/`
+//! shortcut, a centred tab bar, and pages laid out in sections with captions
+//! on the left and controls on the right. Every change applies and saves at
+//! once. It keeps the default Windows frame and caption, with the dark title
+//! bar hint when the theme is dark.
 
 use crate::app;
 use crate::clipboard;
-use crate::config::{
-    Config, HotkeysConfig, ImageFormat, Paths, Tasks, ThemeMode, UploadDestination, UploadKind, Workflow, WorkflowMode,
-};
+use crate::config::{Config, HotkeysConfig, ImageFormat, Paths, ThemeMode};
 use crate::gfx::{Canvas, RenderError, Surface, TAlign, TVAlign, W_MEDIUM, W_REGULAR, W_SEMIBOLD};
 use crate::history::{Filter, HistoryStore, KEY_THUMB_BASE};
 use crate::hotkeys;
@@ -15,10 +15,9 @@ use crate::icons::{draw_icon, Icon};
 use crate::platform::*;
 use crate::theme::Theme;
 use crate::util::{Color, Point, Rect};
-use crate::widgets::{ButtonKind, Ctx, IconButtonKind, UiInput, H_CTL, R_LG, R_MD, R_SM, T_TINY, T_TITLE};
+use crate::widgets::{ButtonKind, Ctx, IconButtonKind, UiInput, H_CTL, R_LG, R_MD, R_SM, T_TINY};
 use std::path::Path;
 use windows::core::PCWSTR;
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
@@ -28,15 +27,14 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 pub const CLASS_SETTINGS: &str = "RustSnipSettings";
 const WM_APP_SET_TAB: u32 = WM_APP_BASE + 0x40;
 const WM_APP_HISTORY_REFRESH: u32 = WM_APP_BASE + 0x37;
-const WM_APP_FRAME_REFRESH: u32 = WM_APP_BASE + 0x41;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     History,
     Capture,
     Video,
+    Appearance,
     Shortcuts,
-    Advanced,
     About,
 }
 
@@ -44,8 +42,8 @@ const TABS: [(Tab, Icon, &str); 6] = [
     (Tab::History, Icon::History, "History"),
     (Tab::Capture, Icon::Region, "Capture"),
     (Tab::Video, Icon::Record, "Video"),
+    (Tab::Appearance, Icon::Wand, "Appearance"),
     (Tab::Shortcuts, Icon::Settings, "Shortcuts"),
-    (Tab::Advanced, Icon::More, "Advanced"),
     (Tab::About, Icon::Info, "About"),
 ];
 
@@ -58,8 +56,17 @@ impl Tab {
     }
 }
 
+fn tab_icon(t: Tab) -> Icon {
+    TABS.iter().find(|(x, _, _)| *x == t).map(|(_, i, _)| *i).unwrap_or(Icon::Info)
+}
+
+fn tab_label(t: Tab) -> &'static str {
+    TABS.iter().find(|(x, _, _)| *x == t).map(|(_, _, l)| *l).unwrap_or("")
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum Focus {
+    Search,
     HistSearch,
     SaveDir,
     FilePattern,
@@ -69,41 +76,102 @@ enum Focus {
     RecGifFps,
     RecGifMax,
     RecCountdown,
-    UploadName(usize),
-    UploadFolder(usize),
-    UploadImgur(usize),
-    UploadUrl(usize),
-    UploadField(usize),
-    UploadHeaders(usize),
-    UploadRespPath(usize),
-    UploadRespHeader(usize),
-    WorkflowName(usize),
-    WorkflowDelay(usize),
 }
 
 impl Focus {
     fn is_numeric(&self) -> bool {
-        matches!(
-            self,
-            Focus::HistoryLimit | Focus::Delay | Focus::RecFps | Focus::RecGifFps | Focus::RecGifMax | Focus::RecCountdown | Focus::WorkflowDelay(_)
-        )
+        matches!(self, Focus::HistoryLimit | Focus::Delay | Focus::RecFps | Focus::RecGifFps | Focus::RecGifMax | Focus::RecCountdown)
     }
     fn max_len(&self) -> usize {
         match self {
+            Focus::Search => 80,
             Focus::SaveDir => 260,
             Focus::FilePattern => 120,
-            Focus::UploadUrl(_) => 500,
-            Focus::UploadFolder(_) => 400,
-            Focus::UploadHeaders(_) => 500,
             _ => 120,
         }
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
-enum HotkeySlot {
-    Main(&'static str),
-    Workflow(usize),
+/// What a header-search result does. `Goto` switches tab and scrolls to the
+/// row whose anchor key matches; the History actions drive the History tab.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SearchDo {
+    Goto(&'static str),
+    HistorySearch,
+    HistoryGrid,
+    HistoryList,
+    OpenCaptures,
+}
+
+struct SearchEntry {
+    tab: Tab,
+    group: &'static str,
+    label: &'static str,
+    keywords: &'static str,
+    action: SearchDo,
+}
+
+/// Search index for the top search box: every settings row plus the History
+/// actions. Keywords hold extra words users may type (synonyms, old names).
+const SEARCH: &[SearchEntry] = &[
+    // History
+    SearchEntry { tab: Tab::History, group: "History", label: "Search captures", keywords: "history find filter search", action: SearchDo::HistorySearch },
+    SearchEntry { tab: Tab::History, group: "History", label: "Grid view", keywords: "history thumbnails tiles", action: SearchDo::HistoryGrid },
+    SearchEntry { tab: Tab::History, group: "History", label: "List view", keywords: "history rows compact", action: SearchDo::HistoryList },
+    SearchEntry { tab: Tab::History, group: "History", label: "Open captures folder", keywords: "history folder explorer", action: SearchDo::OpenCaptures },
+    // Capture
+    SearchEntry { tab: Tab::Capture, group: "Files", label: "Image format", keywords: "capture png jpeg webp screenshot file type", action: SearchDo::Goto("capture.format") },
+    SearchEntry { tab: Tab::Capture, group: "Files", label: "Image quality", keywords: "capture jpeg webp compression size", action: SearchDo::Goto("capture.quality") },
+    SearchEntry { tab: Tab::Capture, group: "Files", label: "Save folder", keywords: "capture folder path destination where saved", action: SearchDo::Goto("capture.folder") },
+    SearchEntry { tab: Tab::Capture, group: "Files", label: "File name", keywords: "capture pattern tokens rename", action: SearchDo::Goto("capture.filename") },
+    SearchEntry { tab: Tab::Capture, group: "After capture", label: "Save a file after capture", keywords: "capture auto save enter", action: SearchDo::Goto("capture.autosave") },
+    SearchEntry { tab: Tab::Capture, group: "After capture", label: "Copy the image after saving", keywords: "capture clipboard ctrl+s", action: SearchDo::Goto("capture.autocopy") },
+    SearchEntry { tab: Tab::Capture, group: "After capture", label: "Show notifications", keywords: "capture toast alerts messages", action: SearchDo::Goto("capture.notifications") },
+    SearchEntry { tab: Tab::Capture, group: "Overlay", label: "Capture delay", keywords: "overlay milliseconds timer delayed screenshot", action: SearchDo::Goto("capture.delay") },
+    SearchEntry { tab: Tab::Capture, group: "Overlay", label: "Dimming", keywords: "overlay darken backdrop selection", action: SearchDo::Goto("capture.dimming") },
+    SearchEntry { tab: Tab::Capture, group: "Overlay", label: "Pixel loupe", keywords: "overlay magnifier zoom color picker readout", action: SearchDo::Goto("capture.loupe") },
+    SearchEntry { tab: Tab::Capture, group: "Overlay", label: "Shortcut hints", keywords: "overlay keys hints", action: SearchDo::Goto("capture.hints") },
+    // Video
+    SearchEntry { tab: Tab::Video, group: "MP4 video", label: "Frame rate", keywords: "video mp4 recording fps frames", action: SearchDo::Goto("video.fps") },
+    SearchEntry { tab: Tab::Video, group: "MP4 video", label: "Video quality", keywords: "video mp4 recording bitrate compression", action: SearchDo::Goto("video.quality") },
+    SearchEntry { tab: Tab::Video, group: "MP4 video", label: "Countdown", keywords: "video recording delay milliseconds", action: SearchDo::Goto("video.countdown") },
+    SearchEntry { tab: Tab::Video, group: "MP4 video", label: "System audio", keywords: "video recording sound speaker loopback", action: SearchDo::Goto("video.sysaudio") },
+    SearchEntry { tab: Tab::Video, group: "MP4 video", label: "Microphone", keywords: "video recording voice audio mic", action: SearchDo::Goto("video.mic") },
+    SearchEntry { tab: Tab::Video, group: "MP4 video", label: "Hardware encoder", keywords: "video recording gpu acceleration", action: SearchDo::Goto("video.hw") },
+    SearchEntry { tab: Tab::Video, group: "GIF", label: "GIF frame rate", keywords: "gif animation fps recording", action: SearchDo::Goto("video.giffps") },
+    SearchEntry { tab: Tab::Video, group: "GIF", label: "GIF max duration", keywords: "gif seconds limit recording", action: SearchDo::Goto("video.gifmax") },
+    // Appearance
+    SearchEntry { tab: Tab::Appearance, group: "Theme", label: "Theme", keywords: "appearance dark light system auto colors look", action: SearchDo::Goto("appearance.theme") },
+    // Shortcuts
+    SearchEntry { tab: Tab::Shortcuts, group: "Print Screen", label: "Use RustSnip for Print Screen", keywords: "shortcuts win+shift+s default screenshot tool takeover", action: SearchDo::Goto("shortcuts.printscreen") },
+    SearchEntry { tab: Tab::Shortcuts, group: "Hotkeys", label: "Region capture", keywords: "shortcut hotkey key binding", action: SearchDo::Goto("shortcuts.region") },
+    SearchEntry { tab: Tab::Shortcuts, group: "Hotkeys", label: "Window capture", keywords: "shortcut hotkey key binding", action: SearchDo::Goto("shortcuts.window") },
+    SearchEntry { tab: Tab::Shortcuts, group: "Hotkeys", label: "Fullscreen capture", keywords: "shortcut hotkey key binding", action: SearchDo::Goto("shortcuts.fullscreen") },
+    SearchEntry { tab: Tab::Shortcuts, group: "Hotkeys", label: "Last region capture", keywords: "shortcut hotkey key binding", action: SearchDo::Goto("shortcuts.lastregion") },
+    SearchEntry { tab: Tab::Shortcuts, group: "Hotkeys", label: "Scrolling capture", keywords: "shortcut hotkey key binding", action: SearchDo::Goto("shortcuts.scrolling") },
+    SearchEntry { tab: Tab::Shortcuts, group: "Hotkeys", label: "Record video (MP4)", keywords: "shortcut hotkey recording", action: SearchDo::Goto("shortcuts.recmp4") },
+    SearchEntry { tab: Tab::Shortcuts, group: "Hotkeys", label: "Record animated GIF", keywords: "shortcut hotkey recording", action: SearchDo::Goto("shortcuts.recgif") },
+    SearchEntry { tab: Tab::Shortcuts, group: "Hotkeys", label: "Color picker", keywords: "shortcut hotkey picker", action: SearchDo::Goto("shortcuts.color") },
+    SearchEntry { tab: Tab::Shortcuts, group: "Hotkeys", label: "OCR from region", keywords: "shortcut hotkey text recognition", action: SearchDo::Goto("shortcuts.ocr") },
+    SearchEntry { tab: Tab::Shortcuts, group: "Hotkeys", label: "Scan QR from region", keywords: "shortcut hotkey qr code", action: SearchDo::Goto("shortcuts.qr") },
+    SearchEntry { tab: Tab::Shortcuts, group: "Hotkeys", label: "Capture history", keywords: "shortcut hotkey history", action: SearchDo::Goto("shortcuts.history") },
+    SearchEntry { tab: Tab::Shortcuts, group: "Hotkeys", label: "Reset shortcuts", keywords: "shortcut hotkey defaults restore", action: SearchDo::Goto("shortcuts.reset") },
+    // About
+    SearchEntry { tab: Tab::About, group: "RustSnip", label: "About RustSnip", keywords: "version license mit rustsnip about", action: SearchDo::Goto("about.identity") },
+    SearchEntry { tab: Tab::About, group: "Support", label: "Support RustSnip", keywords: "donate coffee github sponsor support", action: SearchDo::Goto("about.support") },
+    SearchEntry { tab: Tab::About, group: "Storage", label: "History limit", keywords: "captures database keep count history storage", action: SearchDo::Goto("about.historylimit") },
+    SearchEntry { tab: Tab::About, group: "Storage", label: "Config folder", keywords: "settings folder open reveal storage path", action: SearchDo::Goto("about.config") },
+    SearchEntry { tab: Tab::About, group: "Storage", label: "Captures folder", keywords: "screenshots save folder open storage path", action: SearchDo::Goto("about.captures") },
+    SearchEntry { tab: Tab::About, group: "Storage", label: "Log file", keywords: "diagnostics log open storage path", action: SearchDo::Goto("about.log") },
+];
+
+/// Two-column layout used by the settings pages: group captions on the left
+/// (`cap_x`), rows from `rows_x` to `right`.
+#[derive(Clone, Copy)]
+struct Group {
+    cap_x: f32,
+    rows_x: f32,
+    right: f32,
 }
 
 struct SettingsState {
@@ -115,16 +183,14 @@ struct SettingsState {
     cursor_kind: CursorKind,
     tab: Tab,
     draft: Config,
-    orig: Config,
+    /// Last applied configuration; `draft != applied` means there is a change to apply.
+    applied: Config,
+    /// Set by any control that changes `draft`; applied and saved at the end of the frame.
+    dirty: bool,
     paths: Paths,
     focus: Option<Focus>,
     fbuf: String,
-    headers_buf: String,
-    capturing: Option<HotkeySlot>,
-    upload_sel: usize,
-    workflow_sel: usize,
-    /// Sub-tab of the Advanced page: 0 = Uploads, 1 = Workflows.
-    adv_tab: usize,
+    capturing: Option<&'static str>,
     scroll: f32,
     hist: HistoryStore,
     hist_scroll: f32,
@@ -134,6 +200,17 @@ struct SettingsState {
     error: Option<String>,
     /// RustSnip logo shown on the About page (decoded once per process).
     logo: &'static image::RgbaImage,
+    /// Top search box: query, cached result indexes (into SEARCH), selection.
+    search_query: String,
+    search_results: Vec<usize>,
+    search_sel: usize,
+    search_panel: Rect,
+    search_rect: Rect,
+    /// Search jump: scroll to this anchor on the next frame and flash the row;
+    /// `anchors` collects row positions during the draw.
+    goto: Option<&'static str>,
+    flash: Option<&'static str>,
+    anchors: Vec<(&'static str, f32)>,
 }
 
 /// Decoded 256 px logo shared by every Settings window open.
@@ -148,8 +225,6 @@ pub fn register(icon: HICON) {
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             // CS_DBLCLKS is needed for WM_LBUTTONDBLCLK (double-click to open).
-            // The window keeps its standard overlapped style so DWM draws the
-            // native shadow, and the frame is painted inside the client area.
             style: CS_DBLCLKS,
             lpfnWndProc: Some(settings_proc),
             hInstance: hinstance(),
@@ -166,101 +241,36 @@ fn win_size(s: f32) -> (i32, i32) {
     ((1080.0 * s).round() as i32, (760.0 * s).round() as i32)
 }
 
-// ---- custom title bar -------------------------------------------------------
-
 const WM_MOUSELEAVE_MSG: u32 = 0x02A3;
-const TITLEBAR_H: f32 = 42.0;
-const WINBTN_W: f32 = 40.0;
-const WINBTN_H: f32 = 28.0;
-const WINBTN_TOP: f32 = 7.0;
-const WINBTN_RIGHT: f32 = 6.0;
-/// Corner radius of the restored window in logical pixels. Outermost step of
-/// the shared radius scale (window 8 -> card 6 -> control 4 -> chip 3): every
-/// rounded shape inside the window uses the next smaller step.
-const WIN_RADIUS: f32 = 8.0;
-/// Sidebar width in logical pixels.
-const SIDEBAR_W: f32 = 204.0;
 /// Footer height in logical pixels.
 const FOOTER_H: f32 = 48.0;
+/// Settings page layout in logical pixels: centred column width, caption
+/// column, row heights (plain and with a description line), gaps, page header
+/// and section heading blocks.
+const PAGE_COL: f32 = 820.0;
+const ROW_H: f32 = 42.0;
+const ROW_H_DESC: f32 = 50.0;
+const CAPTION_W: f32 = 132.0;
+const GROUP_GAP: f32 = 10.0;
+const HAIR_GAP: f32 = 12.0;
+const TITLE_BLOCK: f32 = 58.0;
+const SECTION_HEAD: f32 = 28.0;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum WinBtn {
-    Min,
-    Max,
-    Close,
-}
-
-fn titlebar_h(s: f32) -> f32 {
-    TITLEBAR_H * s
-}
-
-/// Screen-space-free rectangle of a caption button, in client logical pixels.
-fn win_btn_rect(b: WinBtn, cw: f32, s: f32) -> Rect {
-    let idx = match b {
-        WinBtn::Min => 0.0,
-        WinBtn::Max => 1.0,
-        WinBtn::Close => 2.0,
-    };
-    let w = WINBTN_W * s;
-    let x = cw - WINBTN_RIGHT * s - (3.0 - idx) * w;
-    Rect::new(x, WINBTN_TOP * s, w, WINBTN_H * s)
-}
-
-/// Caption button under a client-space point, if any.
-fn hit_win_button(x: f32, y: f32, cw: f32, s: f32) -> Option<WinBtn> {
-    [WinBtn::Close, WinBtn::Max, WinBtn::Min]
-        .into_iter()
-        .find(|b| win_btn_rect(*b, cw, s).contains(Point::new(x, y)))
-}
-
-/// Main window style: a popup with the native resizable frame and no caption.
-/// The frame is invisible but gives the window its real DWM drop shadow, snap
-/// and resize borders; the title bar and the frame line are drawn in the
-/// client area.
+/// Default Windows frame (caption, resize border, DWM shadow).
 fn main_style() -> WINDOW_STYLE {
-    WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_CLIPSIBLINGS
+    WS_OVERLAPPEDWINDOW
 }
 
-fn main_ex_style() -> WINDOW_EX_STYLE {
-    WS_EX_APPWINDOW
-}
-
-/// Invisible resize border of the main window at the given DPI, in physical
-/// pixels (left, top, right, bottom), measured from the window style.
-fn frame_insets_for_dpi(dpi: u32) -> (i32, i32, i32, i32) {
+/// Outer window size that gives a client area of `cw` × `ch` logical pixels
+/// at the given DPI.
+fn outer_size_for_dpi(cw: i32, ch: i32, dpi: u32) -> (i32, i32) {
     unsafe {
-        let mut r = windows::Win32::Foundation::RECT::default();
-        if AdjustWindowRectExForDpi(&mut r, main_style(), false, main_ex_style(), dpi.max(96)).is_err() {
-            return (0, 0, 0, 0);
+        let mut r = windows::Win32::Foundation::RECT { left: 0, top: 0, right: cw, bottom: ch };
+        if AdjustWindowRectExForDpi(&mut r, main_style(), false, WINDOW_EX_STYLE(0), dpi.max(96)).is_ok() {
+            (r.right - r.left, r.bottom - r.top)
+        } else {
+            (cw, ch)
         }
-        ((-r.left).max(0), (-r.top).max(0), r.right.max(0), r.bottom.max(0))
-    }
-}
-
-fn frame_insets(hwnd: HWND) -> (i32, i32, i32, i32) {
-    unsafe { frame_insets_for_dpi(GetDpiForWindow(hwnd)) }
-}
-
-/// DWM dark hint on every Windows, plus the rounded-corner preference on
-/// Windows 11 (rounded radius 8 px = `WIN_RADIUS`). Windows 10 keeps the crisp
-/// square frame and the native DWM shadow.
-fn apply_custom_frame(hwnd: HWND, dark: bool) {
-    unsafe {
-        let v = windows::Win32::Foundation::BOOL(dark as i32);
-        let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(20), &v as *const _ as *const std::ffi::c_void, 4);
-        if crate::platform::is_windows_11() {
-            let pref: u32 = 2; // DWMWCP_ROUND
-            let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(33), &pref as *const u32 as *const std::ffi::c_void, 4);
-        }
-    }
-}
-
-/// Show the main window at once. A layered fade (AnimateWindow) made Windows
-/// rebuild the Direct2D swap chain on the first repaint afterwards (~200 ms
-/// freeze on the first hover or maximise), so the window opens directly.
-fn show_main_window(hwnd: HWND) {
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOW);
     }
 }
 
@@ -292,12 +302,11 @@ pub fn open_settings_tab(tab: Tab) {
         }
         let s = scale_for_point(cursor_pos().0, cursor_pos().1).clamp(1.0, 4.0);
         let (cw, ch) = win_size(s);
-        let content = center_on_primary_monitor(cw, ch);
-        // Grow the centered content rect by the invisible resize border so the
-        // visible client area has exactly the requested size.
-        let (pl, pt, pr, pb) = frame_insets_for_dpi((96.0 * s).round() as u32);
-        let (w, h) = (cw + pl + pr, ch + pt + pb);
-        let (x, y) = (content.x - pl, content.y - pt);
+        // The window size includes the native caption and borders, so the
+        // client area keeps exactly the requested size.
+        let (w, h) = outer_size_for_dpi(cw, ch, (96.0 * s).round() as u32);
+        let r = center_on_primary_monitor(w, h);
+        let (x, y) = (r.x, r.y);
         let cfg = app::cfg();
         let theme = Theme::from_mode(cfg.theme);
         let st = Box::new(SettingsState {
@@ -309,15 +318,12 @@ pub fn open_settings_tab(tab: Tab) {
             cursor_kind: CursorKind::Arrow,
             tab,
             draft: cfg.clone(),
-            orig: cfg,
+            applied: cfg,
+            dirty: false,
             paths: app::paths(),
             focus: None,
             fbuf: String::new(),
-            headers_buf: String::new(),
             capturing: None,
-            upload_sel: 0,
-            workflow_sel: 0,
-            adv_tab: 0,
             scroll: 0.0,
             hist: HistoryStore::default(),
             hist_scroll: 0.0,
@@ -325,15 +331,19 @@ pub fn open_settings_tab(tab: Tab) {
             status: String::new(),
             error: None,
             logo: logo_image(),
+            search_query: String::new(),
+            search_results: Vec::new(),
+            search_sel: 0,
+            search_panel: Rect::new(0.0, 0.0, 0.0, 0.0),
+            search_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+            goto: None,
+            flash: None,
+            anchors: Vec::new(),
         });
         let raw = Box::into_raw(st);
         let title_w = crate::util::wide("RustSnip");
-        // Native popup + resizable frame (no caption) keeps the real DWM drop
-        // shadow, native resize borders, snap and the native maximise/restore
-        // animation; the custom title bar fills the client area.
-        // WS_EX_APPWINDOW keeps the taskbar button and the Alt+Tab entry.
         let hwnd = match CreateWindowExW(
-            main_ex_style(),
+            WINDOW_EX_STYLE(0),
             PCWSTR(class_w.as_ptr()),
             PCWSTR(title_w.as_ptr()),
             main_style(),
@@ -357,18 +367,14 @@ pub fn open_settings_tab(tab: Tab) {
             s_ref.hwnd = hwnd;
             s_ref.surface.set_hwnd(hwnd);
             s_ref.s = scale_for_window(hwnd).clamp(1.0, 4.0);
-            apply_custom_frame(hwnd, s_ref.theme.dark);
+            dark_titlebar(hwnd, s_ref.theme.dark);
             if s_ref.tab == Tab::History {
                 s_ref.hist.reload();
             }
         }
-        show_main_window(hwnd);
+        let _ = ShowWindow(hwnd, SW_SHOW);
         force_foreground(hwnd.0 as isize);
         let _ = SetFocus(hwnd);
-        // The client grows over the 6 px top glass gap (WM_NCCALCSIZE): once
-        // the window is really on screen, repaint frame and client together so
-        // the native non-client pass leaves no strip over the top of the client.
-        let _ = PostMessageW(hwnd, WM_APP_FRAME_REFRESH, WPARAM(0), LPARAM(0));
     }
 }
 
@@ -400,101 +406,22 @@ fn state(hwnd: HWND) -> Option<&'static mut SettingsState> {
 impl SettingsState {
     fn field_text(&self, f: &Focus) -> String {
         match f {
+            Focus::Search => self.search_query.clone(),
             Focus::HistSearch => self.hist.search.clone(),
             Focus::SaveDir => self.draft.save_dir.clone(),
             Focus::FilePattern => self.draft.file_name_pattern.clone(),
             Focus::HistoryLimit => self.fbuf.clone(),
             Focus::Delay => self.fbuf.clone(),
             Focus::RecFps | Focus::RecGifFps | Focus::RecGifMax | Focus::RecCountdown => self.fbuf.clone(),
-            Focus::UploadName(i) => self.draft.uploads.get(*i).map(|u| u.name.clone()).unwrap_or_default(),
-            Focus::UploadFolder(i) => match self.draft.uploads.get(*i).map(|u| &u.kind) {
-                Some(UploadKind::Folder { folder }) => folder.clone(),
-                _ => String::new(),
-            },
-            Focus::UploadImgur(i) => match self.draft.uploads.get(*i).map(|u| &u.kind) {
-                Some(UploadKind::Imgur { client_id }) => client_id.clone(),
-                _ => String::new(),
-            },
-            Focus::UploadUrl(i) => match self.draft.uploads.get(*i).map(|u| &u.kind) {
-                Some(UploadKind::Http { url, .. }) => url.clone(),
-                _ => String::new(),
-            },
-            Focus::UploadField(i) => match self.draft.uploads.get(*i).map(|u| &u.kind) {
-                Some(UploadKind::Http { field, .. }) => field.clone(),
-                _ => String::new(),
-            },
-            Focus::UploadHeaders(_) => self.headers_buf.clone(),
-            Focus::UploadRespPath(i) => match self.draft.uploads.get(*i).map(|u| &u.kind) {
-                Some(UploadKind::Http { response_path, .. }) => response_path.clone(),
-                _ => String::new(),
-            },
-            Focus::UploadRespHeader(i) => match self.draft.uploads.get(*i).map(|u| &u.kind) {
-                Some(UploadKind::Http { response_header, .. }) => response_header.clone(),
-                _ => String::new(),
-            },
-            Focus::WorkflowName(i) => self.draft.workflows.get(*i).map(|w| w.name.clone()).unwrap_or_default(),
-            Focus::WorkflowDelay(_) => self.fbuf.clone(),
         }
     }
 
     fn set_field_text(&mut self, f: &Focus, text: String) {
         match f {
+            Focus::Search => self.search_query = text,
             Focus::HistSearch => self.hist.search = text,
             Focus::SaveDir => self.draft.save_dir = text,
             Focus::FilePattern => self.draft.file_name_pattern = text,
-            Focus::UploadName(i) => {
-                if let Some(u) = self.draft.uploads.get_mut(*i) {
-                    u.name = text;
-                }
-            }
-            Focus::UploadFolder(i) => {
-                if let Some(u) = self.draft.uploads.get_mut(*i) {
-                    if let UploadKind::Folder { folder } = &mut u.kind {
-                        *folder = text;
-                    }
-                }
-            }
-            Focus::UploadImgur(i) => {
-                if let Some(u) = self.draft.uploads.get_mut(*i) {
-                    if let UploadKind::Imgur { client_id } = &mut u.kind {
-                        *client_id = text;
-                    }
-                }
-            }
-            Focus::UploadUrl(i) => {
-                if let Some(u) = self.draft.uploads.get_mut(*i) {
-                    if let UploadKind::Http { url, .. } = &mut u.kind {
-                        *url = text;
-                    }
-                }
-            }
-            Focus::UploadField(i) => {
-                if let Some(u) = self.draft.uploads.get_mut(*i) {
-                    if let UploadKind::Http { field, .. } = &mut u.kind {
-                        *field = text;
-                    }
-                }
-            }
-            Focus::UploadHeaders(_) => self.headers_buf = text,
-            Focus::UploadRespPath(i) => {
-                if let Some(u) = self.draft.uploads.get_mut(*i) {
-                    if let UploadKind::Http { response_path, .. } = &mut u.kind {
-                        *response_path = text;
-                    }
-                }
-            }
-            Focus::UploadRespHeader(i) => {
-                if let Some(u) = self.draft.uploads.get_mut(*i) {
-                    if let UploadKind::Http { response_header, .. } = &mut u.kind {
-                        *response_header = text;
-                    }
-                }
-            }
-            Focus::WorkflowName(i) => {
-                if let Some(w) = self.draft.workflows.get_mut(*i) {
-                    w.name = text;
-                }
-            }
             _ => {}
         }
     }
@@ -507,7 +434,6 @@ impl SettingsState {
             Focus::RecGifFps => self.draft.recording.gif_fps,
             Focus::RecGifMax => self.draft.recording.gif_max_seconds,
             Focus::RecCountdown => self.draft.recording.countdown_ms,
-            Focus::WorkflowDelay(i) => self.draft.workflows.get(*i).map(|w| w.delay_ms).unwrap_or(0),
             _ => 0,
         }
     }
@@ -520,48 +446,7 @@ impl SettingsState {
             Focus::RecGifFps => self.draft.recording.gif_fps = v.clamp(2, 30),
             Focus::RecGifMax => self.draft.recording.gif_max_seconds = v.clamp(1, 300),
             Focus::RecCountdown => self.draft.recording.countdown_ms = v.min(10_000),
-            Focus::WorkflowDelay(i) => {
-                if let Some(w) = self.draft.workflows.get_mut(*i) {
-                    w.delay_ms = v.min(60_000);
-                }
-            }
             _ => {}
-        }
-    }
-
-    fn format_headers(headers: &[(String, String)]) -> String {
-        headers.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("; ")
-    }
-
-    fn parse_headers(text: &str) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for part in text.split(';') {
-            if let Some((k, v)) = part.split_once(':') {
-                let k = k.trim();
-                let v = v.trim();
-                if !k.is_empty() {
-                    out.push((k.to_string(), v.to_string()));
-                }
-            }
-        }
-        out
-    }
-
-    fn current_http_headers(&self, idx: usize) -> String {
-        match self.draft.uploads.get(idx).map(|u| &u.kind) {
-            Some(UploadKind::Http { headers, .. }) => Self::format_headers(headers),
-            _ => String::new(),
-        }
-    }
-
-    fn commit_http_headers(&mut self) {
-        if let Some(Focus::UploadHeaders(i)) = self.focus.clone() {
-            let parsed = Self::parse_headers(&self.headers_buf);
-            if let Some(u) = self.draft.uploads.get_mut(i) {
-                if let UploadKind::Http { headers, .. } = &mut u.kind {
-                    *headers = parsed;
-                }
-            }
         }
     }
 
@@ -570,26 +455,24 @@ impl SettingsState {
         if f.is_numeric() {
             self.fbuf = self.numeric_value(&f).to_string();
         }
-        if let Focus::UploadHeaders(i) = f {
-            self.headers_buf = self.current_http_headers(i);
-        }
         self.focus = Some(f);
     }
 
+    /// Commit the focused field. Text and numeric fields apply when committed
+    /// (Enter, Tab or a click elsewhere); every other control applies at once.
     fn commit_focus(&mut self) {
         let Some(f) = self.focus.take() else { return };
+        if f == Focus::Search || f == Focus::HistSearch {
+            return;
+        }
         if f.is_numeric() {
             let parsed = self.fbuf.trim().parse::<u32>().ok();
             if let Some(v) = parsed {
                 self.numeric_set(&f, v);
             }
-        } else if let Focus::UploadHeaders(i) = f {
-            let parsed = Self::parse_headers(&self.headers_buf);
-            if let Some(u) = self.draft.uploads.get_mut(i) {
-                if let UploadKind::Http { headers, .. } = &mut u.kind {
-                    *headers = parsed;
-                }
-            }
+        }
+        if self.draft != self.applied {
+            self.dirty = true;
         }
     }
 
@@ -600,12 +483,6 @@ impl SettingsState {
                 self.fbuf.clone()
             } else {
                 self.numeric_value(&f).to_string()
-            }
-        } else if let Focus::UploadHeaders(i) = f {
-            if focused {
-                self.headers_buf.clone()
-            } else {
-                self.current_http_headers(i)
             }
         } else {
             self.field_text(&f)
@@ -619,7 +496,36 @@ impl SettingsState {
         if self.capturing.is_some() {
             return;
         }
-        let Some(f) = self.focus.clone() else { return };
+        let Some(f) = self.focus.clone() else {
+            // "/" anywhere outside a field opens the top search box.
+            if ch == '/' {
+                self.set_focus(Focus::Search);
+                self.flash = None;
+            }
+            return;
+        };
+        if f == Focus::Search {
+            if ch == '\r' || ch == '\n' {
+                if !self.search_results.is_empty() {
+                    self.activate_search(self.search_sel);
+                }
+                return;
+            }
+            if ch == '\u{8}' {
+                if self.search_query.pop().is_some() {
+                    self.refresh_search();
+                }
+                return;
+            }
+            if ch < ' ' || ch == '\u{7f}' {
+                return;
+            }
+            if self.search_query.chars().count() < f.max_len() {
+                self.search_query.push(ch);
+                self.refresh_search();
+            }
+            return;
+        }
         if ch == '\r' || ch == '\n' {
             self.commit_focus();
             return;
@@ -654,6 +560,12 @@ impl SettingsState {
         let Some(f) = self.focus.clone() else { return };
         let Some(t) = clipboard::get_clipboard_text() else { return };
         let clean: String = t.chars().map(|c| if c == '\r' || c == '\n' || c == '\t' { ' ' } else { c }).collect();
+        if f == Focus::Search {
+            let text: String = clean.trim().chars().take(f.max_len()).collect();
+            self.search_query = text;
+            self.refresh_search();
+            return;
+        }
         if f.is_numeric() {
             let digits: String = clean.chars().filter(|c| c.is_ascii_digit()).take(9).collect();
             if !digits.is_empty() {
@@ -668,13 +580,13 @@ impl SettingsState {
 
     // ---- hotkey capture ---------------------------------------------------
 
-    fn start_capture(&mut self, slot: HotkeySlot) {
+    fn start_capture(&mut self, key: &'static str) {
         self.commit_focus();
         if self.capturing.is_some() {
             return;
         }
         app::suspend_hotkeys_for_capture();
-        self.capturing = Some(slot);
+        self.capturing = Some(key);
         self.error = None;
         self.status = "Press a shortcut · Backspace clears · Esc cancels".into();
     }
@@ -701,7 +613,7 @@ impl SettingsState {
     }
 
     fn process_capture_key(&mut self, vk: u32) {
-        let Some(slot) = self.capturing.clone() else { return };
+        let Some(key) = self.capturing else { return };
         if vk == VK_ESCAPE.0 as u32 {
             self.cancel_capture();
             self.status = "Shortcut recording canceled.".into();
@@ -727,33 +639,14 @@ impl SettingsState {
             match hotkeys::parse_hotkey(&new_hk) {
                 Ok(Some(p)) => {
                     let mut dup: Option<String> = None;
-                    for (key, label, val) in self.draft.hotkeys.entries() {
-                        if let HotkeySlot::Main(sk) = &slot {
-                            if *sk == key {
-                                continue;
-                            }
+                    for (k, label, val) in self.draft.hotkeys.entries() {
+                        if k == key {
+                            continue;
                         }
                         if let Ok(Some(q)) = hotkeys::parse_hotkey(&val) {
                             if q == p {
                                 dup = Some(format!("`{label}`"));
                                 break;
-                            }
-                        }
-                    }
-                    if dup.is_none() {
-                        for (i, w) in self.draft.workflows.iter().enumerate() {
-                            if let HotkeySlot::Workflow(wi) = &slot {
-                                if *wi == i {
-                                    continue;
-                                }
-                            }
-                            if !w.hotkey.trim().is_empty() {
-                                if let Ok(Some(q)) = hotkeys::parse_hotkey(&w.hotkey) {
-                                    if q == p {
-                                        dup = Some(format!("workflow `{}`", w.name));
-                                        break;
-                                    }
-                                }
                             }
                         }
                     }
@@ -771,52 +664,34 @@ impl SettingsState {
                 }
             }
         }
-        match slot {
-            HotkeySlot::Main(key) => self.draft.hotkeys.set(key, new_hk.clone()),
-            HotkeySlot::Workflow(i) => {
-                if let Some(w) = self.draft.workflows.get_mut(i) {
-                    w.hotkey = new_hk.clone();
-                }
-            }
-        }
+        self.draft.hotkeys.set(key, new_hk.clone());
         self.cancel_capture();
+        self.dirty = true;
         self.error = None;
         self.status = if new_hk.is_empty() {
-            "Shortcut cleared (save to apply).".into()
+            "Shortcut cleared.".into()
         } else {
-            format!("Shortcut set to {new_hk} (save to apply).")
+            format!("Shortcut set to {new_hk}.")
         };
     }
 
-    // ---- saving -----------------------------------------------------------
+    // ---- applying and saving ----------------------------------------------
 
-    fn apply(&mut self) {
-        self.cancel_capture();
-        self.commit_focus();
-        self.commit_http_headers();
+    /// Apply and save the current draft at once. Called at the end of any
+    /// frame in which a control changed a setting.
+    fn apply_now(&mut self) {
         // Taking over the Windows Print Screen key only works with the Print Screen
         // region shortcut, so point that shortcut at Print Screen when the switch is on.
         if self.draft.default_screenshot_tool && self.draft.hotkeys.region.trim() != "PrintScreen" {
             self.draft.hotkeys.region = "PrintScreen".into();
         }
         self.draft.sanitize();
-        for i in 0..self.draft.uploads.len() {
-            if let UploadKind::Http { url, field, .. } = &mut self.draft.uploads[i].kind {
-                *url = url.trim().to_string();
-                if field.trim().is_empty() {
-                    *field = "file".into();
-                }
-            }
-        }
-        let old = app::cfg();
+        let old = self.applied.clone();
         let theme_changed = old.theme != self.draft.theme;
-        let hotkeys_changed = old.hotkeys != self.draft.hotkeys
-            || old.workflows != self.draft.workflows
-            || old.quick_tasks != self.draft.quick_tasks
-            || old.default_screenshot_tool != self.draft.default_screenshot_tool;
+        let hotkeys_changed = old.hotkeys != self.draft.hotkeys || old.default_screenshot_tool != self.draft.default_screenshot_tool;
         // System-level integration: Windows Print Screen switch + start with Windows.
         let mut sys_error: Option<String> = None;
-        if old.default_screenshot_tool != self.draft.default_screenshot_tool || self.draft.default_screenshot_tool {
+        if old.default_screenshot_tool != self.draft.default_screenshot_tool {
             let res = if self.draft.default_screenshot_tool {
                 set_print_screen_opens_windows_tool(false).and_then(|_| set_autostart(true))
             } else {
@@ -833,11 +708,11 @@ impl SettingsState {
         match app::save_config_file(&self.draft, &self.paths) {
             Ok(()) => {
                 app::apply_config_change(theme_changed, hotkeys_changed);
-                self.orig = self.draft.clone();
+                self.applied = self.draft.clone();
                 self.theme = app::theme();
-                apply_custom_frame(self.hwnd, self.theme.dark);
+                dark_titlebar(self.hwnd, self.theme.dark);
                 if let Some(e) = sys_error {
-                    self.status = "Saved".into();
+                    self.status = String::new();
                     self.error = Some(e.clone());
                     crate::toast::show("Saved with a warning", &e, crate::toast::ToastKind::Warning);
                 } else {
@@ -847,7 +722,6 @@ impl SettingsState {
                         "Saved".into()
                     };
                     self.error = None;
-                    crate::toast::show("Saved", "Changes applied", crate::toast::ToastKind::Success);
                 }
             }
             Err(e) => {
@@ -855,37 +729,14 @@ impl SettingsState {
                 crate::toast::show("Not saved", &e, crate::toast::ToastKind::Error);
             }
         }
+        self.dirty = false;
     }
 
-    /// Apply and persist a theme change immediately (sidebar selector).
-    fn set_theme_now(&mut self, mode: ThemeMode) {
-        if self.draft.theme == mode {
-            return;
-        }
-        self.draft.theme = mode;
-        self.orig.theme = mode;
-        let mut saved = app::cfg();
-        saved.theme = mode;
-        {
-            let mut sh = app::lock_shared();
-            sh.cfg = saved.clone();
-        }
-        let _ = app::save_config_file(&saved, &self.paths);
-        app::apply_config_change(true, false);
-        self.theme = app::theme();
-        apply_custom_frame(self.hwnd, self.theme.dark);
-    }
+    // ---- settings page helpers ---------------------------------------------
 
-    // ---- shared widgets ---------------------------------------------------
-
-    /// Section heading: a small orange tick, the label and a hairline.
-    fn section(&self, ui: &mut Ctx, x: f32, y: f32, w: f32, text: &str) {
-        let s = ui.s;
-        let tc = ui.theme.text_secondary;
-        ui.c.fill_rect(Rect::new(x, y + 4.0 * s, 3.0 * s, 10.0 * s), ui.theme.accent);
-        ui.c.text(text, Rect::new(x + 10.0 * s, y, w - 10.0 * s, 18.0 * s), 10.5 * s, W_SEMIBOLD, tc, TAlign::Left, TVAlign::Middle, false);
-        let b = ui.theme.border;
-        ui.c.fill_rect(Rect::new(x, y + 21.0 * s, w, 1.0), b);
+    fn group(col_x: f32, col_w: f32, s: f32) -> Group {
+        let cap_w = CAPTION_W * s;
+        Group { cap_x: col_x, rows_x: col_x + cap_w, right: col_x + col_w }
     }
 
     fn hint(&self, ui: &mut Ctx, x: f32, y: f32, w: f32, text: &str) {
@@ -894,38 +745,318 @@ impl SettingsState {
         ui.c.text(text, Rect::new(x, y, w, 16.0 * s), 11.5 * s, W_REGULAR, tc, TAlign::Left, TVAlign::Middle, false);
     }
 
-    fn tab_height(&self, tab: Tab, s: f32) -> f32 {
-        match tab {
-            Tab::History => 560.0 * s,
-            Tab::Capture => 650.0 * s,
-            Tab::Video => 460.0 * s,
-            Tab::Shortcuts => {
-                let fails = app::hotkey_status().failures.len().min(4) as f32;
-                (634.0 + fails * 18.0) * s
-            }
-            Tab::Advanced => {
-                let uploads = self.uploads_height();
-                let workflows = self.workflows_height();
-                (46.0 + uploads.max(workflows)) * s
-            }
-            Tab::About => 480.0 * s,
+    fn row_rect(&self, g: &Group, y: f32, desc: bool, s: f32) -> Rect {
+        Rect::new(g.rows_x, y, (g.right - g.rows_x).max(120.0 * s), (if desc { ROW_H_DESC } else { ROW_H }) * s)
+    }
+
+    fn caption(&self, ui: &mut Ctx, g: &Group, y: f32, text: &str) {
+        let s = ui.s;
+        ui.c.text(
+            text,
+            Rect::new(g.cap_x, y + 6.0 * s, (g.rows_x - g.cap_x - 12.0 * s).max(0.0), 18.0 * s),
+            12.0 * s,
+            W_MEDIUM,
+            ui.theme.text_secondary,
+            TAlign::Left,
+            TVAlign::Middle,
+            false,
+        );
+    }
+
+    /// Big page header inside the scrolling column: title and one-line
+    /// subtitle. Returns the next y.
+    fn page_header(&self, ui: &mut Ctx, col_x: f32, col_w: f32, y: f32, title: &str, subtitle: &str) -> f32 {
+        let s = ui.s;
+        let th = *ui.theme;
+        ui.c.text(title, Rect::new(col_x, y, col_w, 30.0 * s), 23.0 * s, W_SEMIBOLD, th.text, TAlign::Left, TVAlign::Middle, false);
+        if !subtitle.is_empty() {
+            ui.c.text(subtitle, Rect::new(col_x, y + 30.0 * s, col_w, 18.0 * s), 12.5 * s, W_REGULAR, th.text_secondary, TAlign::Left, TVAlign::Middle, false);
+        }
+        y + TITLE_BLOCK * s
+    }
+
+    fn section_heading(&self, ui: &mut Ctx, x: f32, y: f32, w: f32, text: &str) -> f32 {
+        let s = ui.s;
+        ui.c.text(text, Rect::new(x, y, w, 24.0 * s), 16.0 * s, W_SEMIBOLD, ui.theme.text, TAlign::Left, TVAlign::Middle, false);
+        y + SECTION_HEAD * s
+    }
+
+    /// Group separator: gap, hairline across the rows column, gap.
+    fn hair_gap(&self, ui: &mut Ctx, g: &Group, y: &mut f32) {
+        let s = ui.s;
+        *y += GROUP_GAP * s;
+        self.hairline(ui, g.rows_x, g.right - g.rows_x, *y);
+        *y += HAIR_GAP * s;
+    }
+
+    /// Draws a settings row label, records its anchor for the search jump and
+    /// paints the flash/hover wash. `hot` marks rows whose whole area clicks.
+    #[allow(clippy::too_many_arguments)]
+    fn row_text(&mut self, ui: &mut Ctx, g: &Group, r: Rect, key: &'static str, title: &str, desc: &str, label_w: f32, hot: bool) {
+        let s = ui.s;
+        let th = *ui.theme;
+        self.anchors.push((key, r.y + self.scroll));
+        let hover = hot && r.contains(ui.input.mouse) && ui.input.scroll_drag.is_none();
+        let wash_r = Rect::new(g.rows_x - 10.0 * s, r.y + 1.0 * s, (g.right - g.rows_x) + 20.0 * s, r.h - 2.0 * s);
+        if self.flash == Some(key) {
+            ui.c.fill_round(wash_r, R_LG * s, th.accent_soft);
+        } else if hover {
+            let wash = if th.dark { Color::new(1.0, 1.0, 1.0, 0.04) } else { Color::new(0.0, 0.0, 0.0, 0.03) };
+            ui.c.fill_round(wash_r, R_LG * s, wash);
+        }
+        if desc.is_empty() {
+            ui.c.text(title, Rect::new(r.x, r.y, label_w, r.h), 14.0 * s, W_MEDIUM, th.text, TAlign::Left, TVAlign::Middle, false);
+        } else {
+            ui.c.text(title, Rect::new(r.x, r.y + 6.0 * s, label_w, 20.0 * s), 14.0 * s, W_MEDIUM, th.text, TAlign::Left, TVAlign::Middle, false);
+            let d = ellipsize(ui.c, desc, 12.0 * s, W_REGULAR, label_w);
+            ui.c.label(&d, Rect::new(r.x, r.y + 26.0 * s, label_w, 17.0 * s), 12.0 * s, th.text_secondary);
         }
     }
 
-    fn uploads_height(&self) -> f32 {
-        let list_h = self.draft.uploads.len().max(1) as f32 * 42.0 + 100.0;
-        let ed_h = self
-            .draft
-            .uploads
-            .get(self.upload_sel.min(self.draft.uploads.len().saturating_sub(1)))
-            .map(|u| if matches!(u.kind, UploadKind::Http { .. }) { 520.0 } else { 330.0 })
-            .unwrap_or(330.0);
-        list_h.max(ed_h).max(350.0)
+    #[allow(clippy::too_many_arguments)]
+    fn toggle_row_setting(&mut self, ui: &mut Ctx, g: &Group, y: &mut f32, key: &'static str, title: &str, desc: &str, value: bool) -> bool {
+        let s = ui.s;
+        let r = self.row_rect(g, *y, !desc.is_empty(), s);
+        let sw = 34.0 * s;
+        let sh = 18.0 * s;
+        let track = Rect::new(r.right() - 10.0 * s - sw, r.y + (r.h - sh) * 0.5, sw, sh);
+        let label_w = (track.x - r.x - 16.0 * s).max(80.0 * s);
+        self.row_text(ui, g, r, key, title, desc, label_w, true);
+        let hover = r.contains(ui.input.mouse) && ui.input.scroll_drag.is_none();
+        let clicked = ui.clicked(r);
+        ui.switch_control(track, value, hover, true);
+        *y += r.h;
+        if clicked { !value } else { value }
     }
 
-    fn workflows_height(&self) -> f32 {
-        let list_h = self.draft.workflows.len() as f32 * 46.0 + 130.0;
-        list_h.max(440.0)
+    // ---- search and dropdown state -----------------------------------------
+
+    fn search_open(&self) -> bool {
+        self.focus == Some(Focus::Search) && !self.search_query.trim().is_empty()
+    }
+
+    /// Recompute the cached search results (called only when the query changes).
+    fn refresh_search(&mut self) {
+        self.search_results.clear();
+        self.search_sel = 0;
+        let q = self.search_query.trim().to_lowercase();
+        if q.is_empty() {
+            return;
+        }
+        let mut hits: Vec<(u8, usize)> = Vec::new();
+        for (i, e) in SEARCH.iter().enumerate() {
+            let label = e.label.to_lowercase();
+            let page = tab_label(e.tab).to_lowercase();
+            let group = e.group.to_lowercase();
+            let hay = format!("{label} {group} {} {page}", e.keywords);
+            if !hay.contains(&q) {
+                continue;
+            }
+            let score = if label.starts_with(&q) {
+                0
+            } else if label.split(' ').any(|w| w.starts_with(&q)) {
+                1
+            } else if label.contains(&q) {
+                2
+            } else if group.contains(&q) || page.contains(&q) {
+                3
+            } else {
+                4
+            };
+            hits.push((score, i));
+        }
+        hits.sort_unstable();
+        self.search_results.extend(hits.into_iter().take(40).map(|(_, i)| i));
+    }
+
+    /// Jump to a search result: switch tab, scroll to its anchor on the next
+    /// frame and highlight the row; history results drive the History tab.
+    fn activate_search(&mut self, sel: usize) {
+        let Some(&ei) = self.search_results.get(sel) else { return };
+        let e = &SEARCH[ei];
+        let (tab, action) = (e.tab, e.action);
+        self.focus = None;
+        self.search_query.clear();
+        self.search_results.clear();
+        self.search_sel = 0;
+        self.search_panel = Rect::new(0.0, 0.0, 0.0, 0.0);
+        match action {
+            SearchDo::Goto(key) => {
+                self.switch_tab(tab);
+                self.scroll = 0.0;
+                self.goto = Some(key);
+                self.flash = Some(key);
+            }
+            SearchDo::HistorySearch => {
+                self.switch_tab(Tab::History);
+                self.focus = Some(Focus::HistSearch);
+            }
+            SearchDo::HistoryGrid => {
+                self.switch_tab(Tab::History);
+                self.hist_view_list = false;
+                self.hist_scroll = 0.0;
+                self.flash = None;
+            }
+            SearchDo::HistoryList => {
+                self.switch_tab(Tab::History);
+                self.hist_view_list = true;
+                self.hist_scroll = 0.0;
+                self.flash = None;
+            }
+            SearchDo::OpenCaptures => {
+                self.switch_tab(Tab::History);
+                self.hist.act_open_folder();
+                self.flash = None;
+            }
+        }
+    }
+
+    /// Shared tab switch: commits the focused field, cancels hotkey capture,
+    /// resets scroll and any search state, reloads History on demand.
+    fn switch_tab(&mut self, t: Tab) {
+        self.commit_focus();
+        self.cancel_capture();
+        self.tab = t;
+        self.scroll = 0.0;
+        self.hist_scroll = 0.0;
+        self.focus = None;
+        self.goto = None;
+        self.flash = None;
+        self.search_query.clear();
+        self.search_results.clear();
+        self.search_sel = 0;
+        self.search_panel = Rect::new(0.0, 0.0, 0.0, 0.0);
+        if t == Tab::History {
+            self.hist.reload();
+        }
+    }
+
+    /// Floating results panel under the search box. Drawn above the page; the
+    /// click that lands here was captured before the page saw it.
+    fn draw_search_panel(&mut self, ui: &mut Ctx) {
+        let s = ui.s;
+        let th = *ui.theme;
+        let (cw, ch) = ui.c.size();
+        let search_rect = self.search_rect;
+        let w = (search_rect.w + 16.0 * s).min(cw - 24.0 * s);
+        let x = (search_rect.center().x - w * 0.5).clamp(12.0 * s, (cw - w - 12.0 * s).max(12.0 * s));
+        let y = search_rect.bottom() + 6.0 * s;
+        let pad = 5.0 * s;
+        let item_h = 34.0 * s;
+        let total = self.search_results.len();
+        let shown = total.min(8);
+        let more = total > shown;
+        let empty = total == 0;
+        let h = if empty { 44.0 * s } else { pad * 2.0 + shown as f32 * item_h + if more { 22.0 * s } else { 0.0 } };
+        let rect = Rect::new(x, y, w, h.min((ch - y - 8.0 * s).max(40.0 * s)));
+        ui.c.drop_shadow(rect, R_LG * s, 12.0 * s, 0.45);
+        ui.c.fill_round(rect, R_LG * s, th.surface);
+        ui.c.stroke_round(rect.inset(0.5), (R_LG - 0.5) * s, th.border_strong, 1.0);
+        if empty {
+            ui.c.text(
+                "No settings match.",
+                Rect::new(rect.x + 14.0 * s, rect.y, rect.w - 28.0 * s, rect.h),
+                12.5 * s,
+                W_REGULAR,
+                th.text_secondary,
+                TAlign::Left,
+                TVAlign::Middle,
+                false,
+            );
+            self.search_panel = rect;
+            return;
+        }
+        let mut iy = rect.y + pad;
+        let mouse = ui.input.mouse;
+        for i in 0..shown {
+            let ei = self.search_results[i];
+            let e = &SEARCH[ei];
+            let r = Rect::new(rect.x + pad, iy, rect.w - pad * 2.0, item_h);
+            let hovered = r.contains(mouse);
+            if hovered {
+                self.search_sel = i;
+            }
+            let selected = i == self.search_sel;
+            if selected || hovered {
+                ui.c.fill_round(r, R_MD * s, th.surface_hover);
+            }
+            let isz = 15.0 * s;
+            let ic = if selected { th.accent } else { th.text_secondary };
+            draw_icon(ui.c, tab_icon(e.tab), Rect::new(r.x + 8.0 * s, r.y + (item_h - isz) * 0.5, isz, isz), ic, 1.0);
+            let page_lbl = tab_label(e.tab);
+            let (pw, _) = ui.c.measure_text(page_lbl, 11.0 * s, W_REGULAR);
+            let cap_w = pw + 10.0 * s;
+            let lx = r.x + 8.0 * s + isz + 9.0 * s;
+            let label_w = (r.right() - 8.0 * s - cap_w - lx).max(40.0 * s);
+            let lbl = ellipsize(ui.c, e.label, 12.5 * s, W_MEDIUM, label_w);
+            ui.c.text(&lbl, Rect::new(lx, r.y, label_w, item_h), 12.5 * s, W_MEDIUM, th.text, TAlign::Left, TVAlign::Middle, false);
+            ui.c.right_text(page_lbl, Rect::new(r.right() - 10.0 * s - cap_w, r.y, cap_w, item_h), 11.0 * s, W_REGULAR, th.text_secondary);
+            if ui.clicked(r) {
+                self.search_panel = rect;
+                self.activate_search(i);
+                return;
+            }
+            iy += item_h;
+        }
+        if more {
+            let fr = Rect::new(rect.x + 14.0 * s, iy, rect.w - 28.0 * s, 22.0 * s);
+            ui.c.text(
+                &format!("{} more · type more to narrow the list", total - shown),
+                fr,
+                11.0 * s,
+                W_REGULAR,
+                th.text_secondary,
+                TAlign::Left,
+                TVAlign::Middle,
+                false,
+            );
+        }
+        if rect.contains(mouse) {
+            ui.input.cursor = CursorKind::Arrow;
+        }
+        self.search_panel = rect;
+    }
+
+    // ---- page heights --------------------------------------------------------
+
+    fn tab_height(&self, tab: Tab, s: f32) -> f32 {
+        match tab {
+            Tab::History => 560.0 * s,
+            Tab::Capture => {
+                let mut h = TITLE_BLOCK;
+                h += ROW_H; // format
+                if self.draft.image_format != ImageFormat::Png {
+                    h += ROW_H; // quality
+                }
+                h += ROW_H_DESC * 2.0; // folder, file name
+                h += GROUP_GAP + HAIR_GAP;
+                h += ROW_H_DESC * 3.0; // after capture toggles
+                h += GROUP_GAP + HAIR_GAP;
+                h += ROW_H_DESC * 4.0; // overlay rows
+                h += 14.0;
+                h * s
+            }
+            Tab::Video => {
+                let mut h = TITLE_BLOCK;
+                h += ROW_H_DESC * 3.0; // frame rate, quality, countdown
+                h += ROW_H_DESC * 3.0; // audio, microphone, encoder
+                h += GROUP_GAP + HAIR_GAP;
+                h += ROW_H_DESC * 2.0; // gif frame rate, max duration
+                h += 14.0;
+                h * s
+            }
+            Tab::Appearance => (TITLE_BLOCK + 112.0 + 30.0 + 4.0 + 22.0) * s,
+            Tab::Shortcuts => {
+                let fails = app::hotkey_status().failures.len().min(4) as f32;
+                let mut h = TITLE_BLOCK + 104.0 + GROUP_GAP + HAIR_GAP + 22.0 + fails * 18.0 + if fails > 0.0 { 4.0 } else { 0.0 };
+                h += 11.0 * 40.0 + 6.0 + 44.0 + 12.0;
+                h * s
+            }
+            Tab::About => {
+                let h = TITLE_BLOCK + SECTION_HEAD + 76.0 + GROUP_GAP + HAIR_GAP + 74.0 + GROUP_GAP + HAIR_GAP + ROW_H_DESC + ROW_H * 3.0 + 14.0;
+                h * s
+            }
+        }
     }
 
     // ---- History (file-manager style) -------------------------------------
@@ -1377,146 +1508,350 @@ impl SettingsState {
 
     // ---- Capture -------------------------------------------------------------
 
-    /// Screenshot page: file, format, after-capture behaviour and overlay.
-    fn draw_capture(&mut self, ui: &mut Ctx, view: Rect) {
+    fn draw_capture(&mut self, ui: &mut Ctx, view: Rect, col_x: f32, col_w: f32) {
         let s = ui.s;
         let th = *ui.theme;
-        let x = view.x;
-        let w = view.w - 8.0 * s;
-        let lab_w = 296.0 * s;
-        let ctl_x = x + lab_w;
-        let ctl_w = (w - lab_w).max(220.0 * s);
-        let ctl_h = H_CTL * s;
-        let mut y = view.y - self.scroll + 2.0 * s;
+        let g = Self::group(col_x, col_w, s);
+        let mut y = view.y - self.scroll + 4.0 * s;
 
-        self.section(ui, x, y, w, "FILE");
-        y += 28.0 * s;
-        self.field_label(ui, x, y + 2.0 * s, lab_w - 16.0 * s, "Format", "");
+        y = self.page_header(ui, col_x, col_w, y, "Capture", "Screenshots: file, format and overlay.");
+        self.caption(ui, &g, y, "Files");
+
+        // Format: segmented control, right aligned.
+        let ctl_w = 228.0 * s;
+        let r = self.row_rect(&g, y, false, s);
+        let seg = Rect::new(r.right() - 10.0 * s - ctl_w, r.y + (r.h - H_CTL * s) * 0.5, ctl_w, H_CTL * s);
+        self.row_text(ui, &g, r, "capture.format", "Format", "", (seg.x - r.x - 16.0 * s).max(80.0 * s), false);
         let fmts = [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Webp];
         let fsel = fmts.iter().position(|f| *f == self.draft.image_format).unwrap_or(0);
-        if let Some(i) = ui.segmented(Rect::new(ctl_x, y + 2.0 * s, 228.0 * s, ctl_h), &["PNG", "JPEG", "WebP"], fsel) {
+        if let Some(i) = ui.segmented(seg, &["PNG", "JPEG", "WebP"], fsel) {
             self.draft.image_format = fmts[i];
+            self.dirty = true;
         }
-        y += 42.0 * s;
+        y += r.h;
+
+        // Quality: only for lossy formats.
         if self.draft.image_format != ImageFormat::Png {
-            self.field_label(ui, x, y + 2.0 * s, lab_w - 16.0 * s, "Quality", "");
+            let r = self.row_rect(&g, y, false, s);
+            let sw = 210.0 * s;
+            let val_w = 48.0 * s;
+            let val_r = Rect::new(r.right() - 10.0 * s - val_w, r.y, val_w, r.h);
+            let sl_r = Rect::new(val_r.x - 4.0 * s - sw, r.y + (r.h - H_CTL * s) * 0.5, sw, H_CTL * s);
+            self.row_text(ui, &g, r, "capture.quality", "Quality", "", (sl_r.x - r.x - 16.0 * s).max(80.0 * s), false);
             let mut qv = self.draft.image_quality as f32;
-            if ui.slider(Rect::new(ctl_x, y + 2.0 * s, 240.0 * s, ctl_h), &mut qv, 10.0, 100.0, true) {
+            if ui.slider(sl_r, &mut qv, 10.0, 100.0, true) {
                 self.draft.image_quality = qv.round().clamp(1.0, 100.0) as u8;
+                self.dirty = true;
             }
-            ui.c.label(&format!("{}%", self.draft.image_quality), Rect::new(ctl_x + 250.0 * s, y + 2.0 * s, 60.0 * s, ctl_h), 13.0 * s, th.text_secondary);
-            y += 42.0 * s;
+            ui.c.right_text(&format!("{}%", self.draft.image_quality), val_r, 13.0 * s, W_MEDIUM, th.text_secondary);
+            y += r.h;
         }
-        self.field_label(ui, x, y + 2.0 * s, lab_w - 16.0 * s, "Folder", "Where captures are saved.");
-        let def_w = 84.0 * s;
-        self.text_field(ui, Rect::new(ctl_x, y + 2.0 * s, ctl_w - def_w - 8.0 * s, ctl_h), Focus::SaveDir, "Default captures folder");
-        if ui.button(Rect::new(ctl_x + ctl_w - def_w, y + 2.0 * s, def_w, ctl_h), "Default", ButtonKind::Secondary, !self.draft.save_dir.trim().is_empty()) {
+
+        // Folder: text input plus the Default reset button.
+        let r = self.row_rect(&g, y, true, s);
+        let btn_w = 76.0 * s;
+        let inp_w = 292.0 * s;
+        let btn_r = Rect::new(r.right() - 10.0 * s - btn_w, r.y + (r.h - H_CTL * s) * 0.5, btn_w, H_CTL * s);
+        let inp_r = Rect::new(btn_r.x - 8.0 * s - inp_w, btn_r.y, inp_w, H_CTL * s);
+        self.row_text(ui, &g, r, "capture.folder", "Folder", "Where captures are saved.", (inp_r.x - r.x - 16.0 * s).max(80.0 * s), false);
+        self.text_field(ui, inp_r, Focus::SaveDir, "Default captures folder");
+        if ui.button(btn_r, "Default", ButtonKind::Secondary, !self.draft.save_dir.trim().is_empty()) {
             self.draft.save_dir.clear();
+            self.dirty = true;
             if self.focus == Some(Focus::SaveDir) {
                 self.focus = None;
             }
         }
-        y += 44.0 * s;
-        self.field_label(ui, x, y + 2.0 * s, lab_w - 16.0 * s, "File name", "Tokens: {yyyy} {MM} {dd} {HH} {mm} {ss}");
-        self.text_field(ui, Rect::new(ctl_x, y + 2.0 * s, ctl_w.min(420.0 * s), ctl_h), Focus::FilePattern, "RustSnip_{yyyy}-{MM}-{dd}_{HH}-{mm}-{ss}");
-        y += 54.0 * s;
+        y += r.h;
 
-        self.section(ui, x, y, w, "AFTER CAPTURE");
-        y += 26.0 * s;
-        toggle(ui, Rect::new(x - 10.0 * s, y, w + 10.0 * s, 46.0 * s), "Save a file after capture", "Off: Enter copies the image. On: it also saves a file.", &mut self.draft.auto_save_after_copy);
-        y += 46.0 * s;
-        toggle(ui, Rect::new(x - 10.0 * s, y, w + 10.0 * s, 46.0 * s), "Copy the image after saving", "Also copy the image when you save with Ctrl+S.", &mut self.draft.auto_copy_after_save);
-        y += 46.0 * s;
-        toggle(ui, Rect::new(x - 10.0 * s, y, w + 10.0 * s, 46.0 * s), "Show notifications", "A small message when a capture finishes.", &mut self.draft.show_notifications);
-        y += 58.0 * s;
+        // File name pattern.
+        let r = self.row_rect(&g, y, true, s);
+        let inp_w = 340.0 * s;
+        let inp_r = Rect::new(r.right() - 10.0 * s - inp_w, r.y + (r.h - H_CTL * s) * 0.5, inp_w, H_CTL * s);
+        self.row_text(ui, &g, r, "capture.filename", "File name", "Tokens: {yyyy} {MM} {dd} {HH} {mm} {ss}", (inp_r.x - r.x - 16.0 * s).max(80.0 * s), false);
+        self.text_field(ui, inp_r, Focus::FilePattern, "RustSnip_{yyyy}-{MM}-{dd}_{HH}-{mm}-{ss}");
+        y += r.h;
 
-        self.section(ui, x, y, w, "CAPTURE OVERLAY");
-        y += 26.0 * s;
-        self.field_label(ui, x, y + 2.0 * s, lab_w - 16.0 * s, "Capture delay", "Milliseconds before a delayed capture. 0 is instant.");
-        self.text_field(ui, Rect::new(ctl_x, y + 2.0 * s, 88.0 * s, ctl_h), Focus::Delay, "0");
-        ui.c.label("ms", Rect::new(ctl_x + 96.0 * s, y + 2.0 * s, 60.0 * s, ctl_h), 13.0 * s, th.text_secondary);
-        y += 44.0 * s;
-        self.field_label(ui, x, y + 2.0 * s, lab_w - 16.0 * s, "Dimming", "Darkens the screen behind the selection.");
-        let mut dv = self.draft.overlay_dim;
-        if ui.slider(Rect::new(ctl_x, y + 2.0 * s, 240.0 * s, ctl_h), &mut dv, 0.0, 0.85, true) {
-            self.draft.overlay_dim = dv.clamp(0.0, 0.85);
+        self.hair_gap(ui, &g, &mut y);
+        self.caption(ui, &g, y, "After capture");
+        let nv = self.toggle_row_setting(ui, &g, &mut y, "capture.autosave", "Save a file after capture", "Off: Enter copies the image. On: it also saves a file.", self.draft.auto_save_after_copy);
+        if nv != self.draft.auto_save_after_copy {
+            self.draft.auto_save_after_copy = nv;
+            self.dirty = true;
         }
-        ui.c.label(&format!("{:.0}%", self.draft.overlay_dim * 100.0), Rect::new(ctl_x + 250.0 * s, y + 2.0 * s, 60.0 * s, ctl_h), 13.0 * s, th.text_secondary);
-        y += 44.0 * s;
-        toggle(ui, Rect::new(x - 10.0 * s, y, w + 10.0 * s, 46.0 * s), "Pixel loupe", "Magnifier with a color readout near the cursor.", &mut self.draft.overlay_magnifier);
-        y += 46.0 * s;
-        toggle(ui, Rect::new(x - 10.0 * s, y, w + 10.0 * s, 46.0 * s), "Shortcut hints", "Show keys and mode hints in the overlay.", &mut self.draft.overlay_hints);
+        let nv = self.toggle_row_setting(ui, &g, &mut y, "capture.autocopy", "Copy the image after saving", "Also copy the image when you save with Ctrl+S.", self.draft.auto_copy_after_save);
+        if nv != self.draft.auto_copy_after_save {
+            self.draft.auto_copy_after_save = nv;
+            self.dirty = true;
+        }
+        let nv = self.toggle_row_setting(ui, &g, &mut y, "capture.notifications", "Show notifications", "A small message when a capture finishes.", self.draft.show_notifications);
+        if nv != self.draft.show_notifications {
+            self.draft.show_notifications = nv;
+            self.dirty = true;
+        }
+
+        self.hair_gap(ui, &g, &mut y);
+        self.caption(ui, &g, y, "Overlay");
+
+        // Capture delay.
+        let r = self.row_rect(&g, y, true, s);
+        let inp_r = Rect::new(r.right() - 10.0 * s - 80.0 * s, r.y + (r.h - H_CTL * s) * 0.5, 80.0 * s, H_CTL * s);
+        self.row_text(ui, &g, r, "capture.delay", "Capture delay", "Milliseconds before a delayed capture. 0 is instant.", (inp_r.x - r.x - 16.0 * s).max(80.0 * s), false);
+        self.text_field(ui, inp_r, Focus::Delay, "0");
+        ui.c.text("ms", Rect::new(inp_r.right() + 8.0 * s, r.y, 40.0 * s, r.h), 12.5 * s, W_REGULAR, th.text_secondary, TAlign::Left, TVAlign::Middle, false);
+        y += r.h;
+
+        // Dimming slider.
+        let r = self.row_rect(&g, y, true, s);
+        let sw = 210.0 * s;
+        let val_w = 48.0 * s;
+        let val_r = Rect::new(r.right() - 10.0 * s - val_w, r.y, val_w, r.h);
+        let sl_r = Rect::new(val_r.x - 4.0 * s - sw, r.y + (r.h - H_CTL * s) * 0.5, sw, H_CTL * s);
+        self.row_text(ui, &g, r, "capture.dimming", "Dimming", "Darkens the screen behind the selection.", (sl_r.x - r.x - 16.0 * s).max(80.0 * s), false);
+        let mut dv = self.draft.overlay_dim;
+        if ui.slider(sl_r, &mut dv, 0.0, 0.85, true) {
+            self.draft.overlay_dim = dv.clamp(0.0, 0.85);
+            self.dirty = true;
+        }
+        ui.c.right_text(&format!("{:.0}%", self.draft.overlay_dim * 100.0), val_r, 13.0 * s, W_MEDIUM, th.text_secondary);
+        y += r.h;
+
+        let nv = self.toggle_row_setting(ui, &g, &mut y, "capture.loupe", "Pixel loupe", "Magnifier with a color readout near the cursor.", self.draft.overlay_magnifier);
+        if nv != self.draft.overlay_magnifier {
+            self.draft.overlay_magnifier = nv;
+            self.dirty = true;
+        }
+        let nv = self.toggle_row_setting(ui, &g, &mut y, "capture.hints", "Shortcut hints", "Show keys and mode hints in the overlay.", self.draft.overlay_hints);
+        if nv != self.draft.overlay_hints {
+            self.draft.overlay_hints = nv;
+            self.dirty = true;
+        }
         let _ = y;
     }
 
     // ---- Video ---------------------------------------------------------------
 
-    /// Recording page: MP4 video and GIF defaults.
-    fn draw_video(&mut self, ui: &mut Ctx, view: Rect) {
+    fn draw_video(&mut self, ui: &mut Ctx, view: Rect, col_x: f32, col_w: f32) {
         let s = ui.s;
         let th = *ui.theme;
-        let x = view.x;
-        let w = view.w - 8.0 * s;
-        let lab_w = 296.0 * s;
-        let ctl_x = x + lab_w;
-        let ctl_h = H_CTL * s;
-        let mut y = view.y - self.scroll + 2.0 * s;
+        let g = Self::group(col_x, col_w, s);
+        let mut y = view.y - self.scroll + 4.0 * s;
 
-        self.section(ui, x, y, w, "MP4 VIDEO");
-        y += 28.0 * s;
-        self.field_label(ui, x, y + 2.0 * s, lab_w - 16.0 * s, "Frame rate", "Frames per second, 5 to 60.");
-        self.text_field(ui, Rect::new(ctl_x, y + 2.0 * s, 88.0 * s, ctl_h), Focus::RecFps, "30");
-        ui.c.label("fps", Rect::new(ctl_x + 96.0 * s, y + 2.0 * s, 60.0 * s, ctl_h), 13.0 * s, th.text_secondary);
-        y += 44.0 * s;
-        self.field_label(ui, x, y + 2.0 * s, lab_w - 16.0 * s, "Quality", "Higher means better quality and bigger files.");
+        y = self.page_header(ui, col_x, col_w, y, "Video", "MP4 video and GIF defaults.");
+        self.caption(ui, &g, y, "MP4 video");
+
+        // Frame rate.
+        let r = self.row_rect(&g, y, true, s);
+        let inp_r = Rect::new(r.right() - 10.0 * s - 80.0 * s, r.y + (r.h - H_CTL * s) * 0.5, 80.0 * s, H_CTL * s);
+        self.row_text(ui, &g, r, "video.fps", "Frame rate", "Frames per second, 5 to 60.", (inp_r.x - r.x - 16.0 * s).max(80.0 * s), false);
+        self.text_field(ui, inp_r, Focus::RecFps, "30");
+        ui.c.text("fps", Rect::new(inp_r.right() + 8.0 * s, r.y, 40.0 * s, r.h), 12.5 * s, W_REGULAR, th.text_secondary, TAlign::Left, TVAlign::Middle, false);
+        y += r.h;
+
+        // Quality slider.
+        let r = self.row_rect(&g, y, true, s);
+        let sw = 210.0 * s;
+        let val_w = 48.0 * s;
+        let val_r = Rect::new(r.right() - 10.0 * s - val_w, r.y, val_w, r.h);
+        let sl_r = Rect::new(val_r.x - 4.0 * s - sw, r.y + (r.h - H_CTL * s) * 0.5, sw, H_CTL * s);
+        self.row_text(ui, &g, r, "video.quality", "Quality", "Higher means better quality and bigger files.", (sl_r.x - r.x - 16.0 * s).max(80.0 * s), false);
         let mut qv = self.draft.recording.quality as f32;
-        if ui.slider(Rect::new(ctl_x, y + 2.0 * s, 240.0 * s, ctl_h), &mut qv, 10.0, 100.0, true) {
+        if ui.slider(sl_r, &mut qv, 10.0, 100.0, true) {
             self.draft.recording.quality = qv.round().clamp(10.0, 100.0) as u8;
+            self.dirty = true;
         }
-        ui.c.label(&format!("{}%", self.draft.recording.quality), Rect::new(ctl_x + 250.0 * s, y + 2.0 * s, 60.0 * s, ctl_h), 13.0 * s, th.text_secondary);
-        y += 44.0 * s;
-        self.field_label(ui, x, y + 2.0 * s, lab_w - 16.0 * s, "Countdown", "Milliseconds before recording starts.");
-        self.text_field(ui, Rect::new(ctl_x, y + 2.0 * s, 88.0 * s, ctl_h), Focus::RecCountdown, "0");
-        ui.c.label("ms", Rect::new(ctl_x + 96.0 * s, y + 2.0 * s, 60.0 * s, ctl_h), 13.0 * s, th.text_secondary);
-        y += 46.0 * s;
-        toggle(ui, Rect::new(x - 10.0 * s, y, w + 10.0 * s, 46.0 * s), "System audio", "Record the sounds playing on this PC.", &mut self.draft.recording.capture_system_audio);
-        y += 46.0 * s;
-        toggle(ui, Rect::new(x - 10.0 * s, y, w + 10.0 * s, 46.0 * s), "Microphone", "Record from the default microphone.", &mut self.draft.recording.capture_microphone);
-        y += 46.0 * s;
-        toggle(ui, Rect::new(x - 10.0 * s, y, w + 10.0 * s, 46.0 * s), "Hardware encoder", "Use the GPU when available. Faster, less CPU.", &mut self.draft.recording.prefer_hardware);
-        y += 58.0 * s;
+        ui.c.right_text(&format!("{}%", self.draft.recording.quality), val_r, 13.0 * s, W_MEDIUM, th.text_secondary);
+        y += r.h;
 
-        self.section(ui, x, y, w, "GIF");
-        y += 28.0 * s;
-        self.field_label(ui, x, y + 2.0 * s, lab_w - 16.0 * s, "Frame rate", "Frames per second, 2 to 30.");
-        self.text_field(ui, Rect::new(ctl_x, y + 2.0 * s, 88.0 * s, ctl_h), Focus::RecGifFps, "12");
-        ui.c.label("fps", Rect::new(ctl_x + 96.0 * s, y + 2.0 * s, 60.0 * s, ctl_h), 13.0 * s, th.text_secondary);
-        y += 44.0 * s;
-        self.field_label(ui, x, y + 2.0 * s, lab_w - 16.0 * s, "Max duration", "Stop automatically after this time.");
-        self.text_field(ui, Rect::new(ctl_x, y + 2.0 * s, 88.0 * s, ctl_h), Focus::RecGifMax, "30");
-        ui.c.label("seconds", Rect::new(ctl_x + 96.0 * s, y + 2.0 * s, 90.0 * s, ctl_h), 13.0 * s, th.text_secondary);
+        // Countdown.
+        let r = self.row_rect(&g, y, true, s);
+        let inp_r = Rect::new(r.right() - 10.0 * s - 80.0 * s, r.y + (r.h - H_CTL * s) * 0.5, 80.0 * s, H_CTL * s);
+        self.row_text(ui, &g, r, "video.countdown", "Countdown", "Milliseconds before recording starts.", (inp_r.x - r.x - 16.0 * s).max(80.0 * s), false);
+        self.text_field(ui, inp_r, Focus::RecCountdown, "0");
+        ui.c.text("ms", Rect::new(inp_r.right() + 8.0 * s, r.y, 40.0 * s, r.h), 12.5 * s, W_REGULAR, th.text_secondary, TAlign::Left, TVAlign::Middle, false);
+        y += r.h;
+
+        let nv = self.toggle_row_setting(ui, &g, &mut y, "video.sysaudio", "System audio", "Record the sounds playing on this PC.", self.draft.recording.capture_system_audio);
+        if nv != self.draft.recording.capture_system_audio {
+            self.draft.recording.capture_system_audio = nv;
+            self.dirty = true;
+        }
+        let nv = self.toggle_row_setting(ui, &g, &mut y, "video.mic", "Microphone", "Record from the default microphone.", self.draft.recording.capture_microphone);
+        if nv != self.draft.recording.capture_microphone {
+            self.draft.recording.capture_microphone = nv;
+            self.dirty = true;
+        }
+        let nv = self.toggle_row_setting(ui, &g, &mut y, "video.hw", "Hardware encoder", "Use the GPU when available. Faster, less CPU.", self.draft.recording.prefer_hardware);
+        if nv != self.draft.recording.prefer_hardware {
+            self.draft.recording.prefer_hardware = nv;
+            self.dirty = true;
+        }
+
+        self.hair_gap(ui, &g, &mut y);
+        self.caption(ui, &g, y, "GIF");
+
+        // GIF frame rate.
+        let r = self.row_rect(&g, y, true, s);
+        let inp_r = Rect::new(r.right() - 10.0 * s - 80.0 * s, r.y + (r.h - H_CTL * s) * 0.5, 80.0 * s, H_CTL * s);
+        self.row_text(ui, &g, r, "video.giffps", "Frame rate", "Frames per second, 2 to 30.", (inp_r.x - r.x - 16.0 * s).max(80.0 * s), false);
+        self.text_field(ui, inp_r, Focus::RecGifFps, "12");
+        ui.c.text("fps", Rect::new(inp_r.right() + 8.0 * s, r.y, 40.0 * s, r.h), 12.5 * s, W_REGULAR, th.text_secondary, TAlign::Left, TVAlign::Middle, false);
+        y += r.h;
+
+        // GIF max duration.
+        let r = self.row_rect(&g, y, true, s);
+        let inp_r = Rect::new(r.right() - 10.0 * s - 80.0 * s, r.y + (r.h - H_CTL * s) * 0.5, 80.0 * s, H_CTL * s);
+        let unit_w = 66.0 * s;
+        let unit_r = Rect::new(inp_r.right() + 8.0 * s, r.y, unit_w, r.h);
+        self.row_text(ui, &g, r, "video.gifmax", "Max duration", "Stop automatically after this time.", (inp_r.x - r.x - 16.0 * s).max(80.0 * s), false);
+        self.text_field(ui, inp_r, Focus::RecGifMax, "30");
+        ui.c.text("seconds", unit_r, 12.5 * s, W_REGULAR, th.text_secondary, TAlign::Left, TVAlign::Middle, false);
         let _ = y;
+    }
+
+    // ---- Appearance ----------------------------------------------------------
+
+    fn draw_appearance(&mut self, ui: &mut Ctx, view: Rect, col_x: f32, col_w: f32) {
+        let s = ui.s;
+        let th = *ui.theme;
+        let g = Self::group(col_x, col_w, s);
+        let mut y = view.y - self.scroll + 4.0 * s;
+
+        y = self.page_header(ui, col_x, col_w, y, "Appearance", "Theme and contrast.");
+        self.caption(ui, &g, y, "Theme");
+
+        let modes = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
+        let labels = ["System", "Light", "Dark"];
+        let gap = 14.0 * s;
+        let card_w = ((g.right - g.rows_x - 10.0 * s - gap * 2.0) / 3.0).max(120.0 * s);
+        let card_h = 112.0 * s;
+        let cur = if self.draft.theme == ThemeMode::Mocha {
+            2
+        } else {
+            modes.iter().position(|m| *m == self.draft.theme).unwrap_or(2)
+        };
+        let row = Rect::new(g.rows_x, y, g.right - g.rows_x, card_h + 30.0 * s);
+        self.anchors.push(("appearance.theme", row.y + self.scroll));
+        if self.flash == Some("appearance.theme") {
+            ui.c.fill_round(Rect::new(row.x - 10.0 * s, row.y + 1.0 * s, row.w + 20.0 * s, row.h - 2.0 * s), R_LG * s, th.accent_soft);
+        }
+        for (i, mode) in modes.iter().enumerate() {
+            let cr = Rect::new(row.x + i as f32 * (card_w + gap), row.y + 4.0 * s, card_w, card_h);
+            let selected = i == cur;
+            let hover = cr.contains(ui.input.mouse) && ui.input.scroll_drag.is_none();
+            self.draw_theme_card(ui, cr, *mode, selected, hover);
+            let lr = Rect::new(cr.x, cr.bottom() + 6.0 * s, cr.w, 20.0 * s);
+            ui.c.center_text(
+                labels[i],
+                lr,
+                12.5 * s,
+                if selected { W_SEMIBOLD } else { W_MEDIUM },
+                if selected { th.text } else { th.text_secondary },
+            );
+            let hit = Rect::new(cr.x, cr.y, cr.w, card_h + 30.0 * s);
+            if hit.contains(ui.input.mouse) {
+                ui.input.cursor = CursorKind::Hand;
+            }
+            // Clicking the active card is a no-op; either way the click stays here.
+            if ui.clicked(hit) && !selected {
+                self.draft.theme = *mode;
+                self.dirty = true;
+            }
+        }
+        y += row.h + 4.0 * s;
+        self.hint(ui, g.rows_x, y, g.right - g.rows_x - 10.0 * s, "The theme applies at once.");
+        let _ = y;
+    }
+
+    fn draw_theme_card(&self, ui: &mut Ctx, rect: Rect, mode: ThemeMode, selected: bool, hover: bool) {
+        let s = ui.s;
+        let th = *ui.theme;
+        let rad = R_LG * s;
+        ui.c.fill_round(rect, rad, if hover && !selected { th.surface_hover } else { th.surface });
+        let inner = rect.inset(8.0 * s);
+        if mode == ThemeMode::System {
+            let half = (inner.w - 3.0 * s) * 0.5;
+            let dark = Theme::new(true, None);
+            let light = Theme::new(false, None);
+            Self::mini_window(ui.c, Rect::new(inner.x, inner.y, half, inner.h), &dark, s);
+            Self::mini_window(ui.c, Rect::new(inner.x + half + 3.0 * s, inner.y, half, inner.h), &light, s);
+        } else {
+            let pal = Theme::new(matches!(mode, ThemeMode::Dark), None);
+            Self::mini_window(ui.c, inner, &pal, s);
+        }
+        if selected {
+            ui.c.stroke_round(rect.inset(1.0 * s), (R_LG - 1.0) * s, th.accent, 2.0 * s);
+        } else {
+            ui.c.stroke_round(rect.inset(0.5), (R_LG - 0.5) * s, if hover { th.border_strong } else { th.border }, 1.0);
+        }
+    }
+
+    /// Miniature window drawn with a theme palette for the Appearance cards.
+    fn mini_window(c: &mut Canvas, r: Rect, pal: &Theme, s: f32) {
+        let rad = R_MD * s;
+        c.fill_round(r, rad, pal.bg);
+        // Title bar strip.
+        c.fill_round(Rect::new(r.x, r.y, r.w, 14.0 * s), rad, pal.bg_alt);
+        // Squared tabs.
+        let tab_w = (r.w * 0.30).max(8.0 * s);
+        c.fill_round(Rect::new(r.x + 8.0 * s, r.y + 21.0 * s, tab_w, 6.0 * s), 2.0 * s, pal.accent);
+        c.fill_round(Rect::new(r.x + 12.0 * s + tab_w, r.y + 21.0 * s, tab_w * 0.7, 6.0 * s), 2.0 * s, pal.surface_active);
+        // Two setting rows: text bar plus a squared switch.
+        let line_w = (r.w - 44.0 * s).max(6.0 * s);
+        let row_y = r.y + 40.0 * s;
+        c.fill_round(Rect::new(r.x + 10.0 * s, row_y, line_w * 0.55, 5.0 * s), 2.0 * s, pal.text_secondary.alpha(0.55));
+        c.fill_round(Rect::new(r.x + r.w - 32.0 * s, row_y - 4.0 * s, 22.0 * s, 12.0 * s), 3.0 * s, pal.accent);
+        c.fill_round(Rect::new(r.x + r.w - 22.0 * s, row_y - 2.0 * s, 8.0 * s, 8.0 * s), 2.0 * s, pal.on_accent);
+        let row2 = row_y + 17.0 * s;
+        c.fill_round(Rect::new(r.x + 10.0 * s, row2, line_w * 0.42, 5.0 * s), 2.0 * s, pal.text_secondary.alpha(0.40));
+        let off = Rect::new(r.x + r.w - 32.0 * s, row2 - 4.0 * s, 22.0 * s, 12.0 * s);
+        c.fill_round(off, 3.0 * s, pal.input_bg);
+        c.stroke_round(off.inset(0.5), 2.5 * s, pal.border_strong, 1.0);
+        c.fill_round(Rect::new(off.x + 2.0 * s, off.y + 2.0 * s, 8.0 * s, 8.0 * s), 2.0 * s, pal.text_secondary);
+        // Bottom card block.
+        let card_y = row2 + 16.0 * s;
+        if card_y + 12.0 * s < r.bottom() {
+            c.fill_round(Rect::new(r.x + 10.0 * s, card_y, r.w - 20.0 * s, 12.0 * s), 3.0 * s, pal.surface);
+        }
     }
 
     // ---- Shortcuts -----------------------------------------------------------
 
-    /// Shortcuts page: the Windows Print Screen switch and the global hotkeys.
-    fn draw_shortcuts(&mut self, ui: &mut Ctx, view: Rect) {
+    fn draw_shortcuts(&mut self, ui: &mut Ctx, view: Rect, col_x: f32, col_w: f32) {
         let s = ui.s;
         let th = *ui.theme;
-        let x = view.x;
-        let w = view.w - 8.0 * s;
-        let mut y = view.y - self.scroll + 2.0 * s;
+        let g = Self::group(col_x, col_w, s);
+        let mut y = view.y - self.scroll + 4.0 * s;
 
-        // ---- Windows Print Screen switch ----
-        let card = Rect::new(x, y, w, 114.0 * s);
-        ui.card(card, R_LG * s);
-        let tx = card.x + 16.0 * s;
-        let tw = (card.w - 32.0 * s - 60.0 * s).max(200.0 * s);
-        ui.c.text("Use RustSnip for Print Screen", Rect::new(tx, card.y + 11.0 * s, tw, 22.0 * s), 14.0 * s, W_SEMIBOLD, th.text, TAlign::Left, TVAlign::Middle, false);
-        let desc = "Windows opens its own screenshot tool on Print Screen and Win+Shift+S. Turn this on and RustSnip takes both keys: each one starts a region capture, and RustSnip starts with Windows.";
-        ui.c.paragraph(desc, Rect::new(tx, card.y + 34.0 * s, tw, 50.0 * s), 12.0 * s, th.text_secondary, 1.4);
+        y = self.page_header(ui, col_x, col_w, y, "Shortcuts", "The Windows screenshot keys and global shortcuts.");
+        self.caption(ui, &g, y, "Print Screen");
+
+        // Print Screen takeover: title, switch, wrapped description, state.
+        let h = 104.0 * s;
+        let r = Rect::new(g.rows_x, y, (g.right - g.rows_x).max(200.0 * s), h);
+        self.anchors.push(("shortcuts.printscreen", r.y + self.scroll));
+        if self.flash == Some("shortcuts.printscreen") {
+            ui.c.fill_round(Rect::new(r.x - 10.0 * s, r.y + 1.0 * s, r.w + 20.0 * s, r.h - 2.0 * s), R_LG * s, th.accent_soft);
+        }
+        let sw = 34.0 * s;
+        let sh = 18.0 * s;
+        let track = Rect::new(r.right() - 10.0 * s - sw, r.y + 8.0 * s + (24.0 * s - sh) * 0.5, sw, sh);
         let on = self.draft.default_screenshot_tool;
+        let hot = r.contains(ui.input.mouse) && ui.input.scroll_drag.is_none();
+        let clicked = ui.clicked(r);
+        ui.c.text(
+            "Use RustSnip for Print Screen",
+            Rect::new(r.x, r.y + 8.0 * s, (track.x - r.x - 16.0 * s).max(120.0 * s), 24.0 * s),
+            14.0 * s,
+            W_MEDIUM,
+            th.text,
+            TAlign::Left,
+            TVAlign::Middle,
+            false,
+        );
+        ui.switch_control(track, on, hot, true);
+        let desc = "Windows opens its own screenshot tool on Print Screen and Win+Shift+S. Turn this on and RustSnip takes both keys: each one starts a region capture, and RustSnip starts with Windows.";
+        ui.c.paragraph(desc, Rect::new(r.x, r.y + 36.0 * s, r.w - 20.0 * s, 44.0 * s), 12.0 * s, th.text_secondary, 1.4);
         let (state_txt, state_col) = if on {
             ("On · Print Screen and Win+Shift+S open RustSnip.", th.accent)
         } else if print_screen_opens_windows_tool() {
@@ -1524,48 +1859,53 @@ impl SettingsState {
         } else {
             ("Off · Windows Print Screen capture is disabled.", th.text_secondary)
         };
-        ui.c.text(state_txt, Rect::new(tx, card.y + 89.0 * s, tw, 16.0 * s), 11.5 * s, W_MEDIUM, state_col, TAlign::Left, TVAlign::Middle, false);
-        let tg = Rect::new(card.right() - 16.0 * s - 34.0 * s, card.y + 11.0 * s, 34.0 * s, 28.0 * s);
-        if ui.toggle(tg, on) {
+        ui.c.text(state_txt, Rect::new(r.x, r.y + 82.0 * s, r.w - 20.0 * s, 16.0 * s), 11.5 * s, W_MEDIUM, state_col, TAlign::Left, TVAlign::Middle, false);
+        if clicked {
             self.draft.default_screenshot_tool = !on;
+            self.dirty = true;
         }
-        ui.set_tooltip(Rect::new(card.right() - 60.0 * s, card.y + 4.0 * s, 52.0 * s, 44.0 * s), "Take over Print Screen and Win+Shift+S");
-        y += 114.0 * s + 16.0 * s;
+        y += h;
 
-        // ---- Hotkeys ----
+        self.hair_gap(ui, &g, &mut y);
+        self.caption(ui, &g, y, "Hotkeys");
         let status = app::hotkey_status();
         let active_txt = if status.hook_installed {
             format!("{} active", status.registered + status.hook_count)
         } else {
             format!("{} active · hook unavailable", status.registered)
         };
-        self.section(ui, x, y, w, "HOTKEYS");
-        ui.c.right_text(&active_txt, Rect::new(x + w - 270.0 * s, y, 270.0 * s, 18.0 * s), 11.5 * s, W_REGULAR, th.text_secondary);
-        y += 26.0 * s;
-        self.hint(ui, x, y, w, "Click a shortcut, then press the new keys. Esc cancels.");
+        let hint = "Click a shortcut, then press the new keys. Esc cancels.";
+        ui.c.text(
+            hint,
+            Rect::new(g.rows_x, y + 4.0 * s, (g.right - g.rows_x - 180.0 * s).max(120.0 * s), 16.0 * s),
+            11.5 * s,
+            W_REGULAR,
+            th.text_secondary,
+            TAlign::Left,
+            TVAlign::Middle,
+            false,
+        );
+        ui.c.right_text(&active_txt, Rect::new(g.right - 250.0 * s, y + 4.0 * s, 240.0 * s, 16.0 * s), 11.5 * s, W_REGULAR, th.text_secondary);
         y += 22.0 * s;
         for f in status.failures.iter().take(4) {
-            let line = ellipsize(ui.c, &format!("• {f}"), 11.5 * s, W_REGULAR, w);
-            ui.c.text(&line, Rect::new(x, y, w, 16.0 * s), 11.5 * s, W_REGULAR, th.warning, TAlign::Left, TVAlign::Middle, false);
+            let line = ellipsize(ui.c, &format!("• {f}"), 11.5 * s, W_REGULAR, g.right - g.rows_x);
+            ui.c.text(&line, Rect::new(g.rows_x, y, g.right - g.rows_x, 16.0 * s), 11.5 * s, W_REGULAR, th.warning, TAlign::Left, TVAlign::Middle, false);
             y += 18.0 * s;
         }
         if !status.failures.is_empty() {
             y += 4.0 * s;
         }
 
-        let wash = self.row_wash(ui);
         let btn_w = 176.0 * s;
         let btn_h = 28.0 * s;
         let entries = self.draft.hotkeys.entries();
         for (key, label, val) in entries {
-            let row_h = 36.0 * s;
-            let row = Rect::new(x - 8.0 * s, y, w + 8.0 * s, row_h - 2.0 * s);
-            if ui.hover(row) {
-                ui.c.fill_round(row, R_MD * s, wash);
-            }
-            ui.c.text(label, Rect::new(x, y, w - btn_w - 24.0 * s, row_h), 13.5 * s, W_MEDIUM, th.text, TAlign::Left, TVAlign::Middle, false);
-            let capturing = self.capturing == Some(HotkeySlot::Main(key));
-            let btn_r = Rect::new(x + w - btn_w, y + (row_h - btn_h) * 0.5, btn_w, btn_h);
+            let row_h = 40.0 * s;
+            let r = Rect::new(g.rows_x, y, g.right - g.rows_x, row_h);
+            let label_w = (r.w - btn_w - 30.0 * s).max(100.0 * s);
+            self.row_text(ui, &g, r, hotkey_anchor(key), label, "", label_w, false);
+            let capturing = self.capturing == Some(key);
+            let btn_r = Rect::new(r.right() - 10.0 * s - btn_w, r.y + (row_h - btn_h) * 0.5, btn_w, btn_h);
             let btn_label = if capturing {
                 "Press keys…".to_string()
             } else if val.trim().is_empty() {
@@ -1578,547 +1918,159 @@ impl SettingsState {
                 if capturing {
                     self.cancel_capture();
                 } else {
-                    self.start_capture(HotkeySlot::Main(key));
+                    self.start_capture(key);
                 }
             }
             let help = Self::hotkey_help(key);
             if !help.is_empty() {
-                ui.set_tooltip(Rect::new(x, y, w - btn_w - 12.0 * s, row_h - 2.0 * s), help);
+                ui.set_tooltip(Rect::new(r.x, r.y, label_w + 40.0 * s, row_h), help);
             }
             y += row_h;
         }
-        y += 8.0 * s;
-        if ui.button(Rect::new(x, y, 180.0 * s, H_CTL * s), "Reset shortcuts", ButtonKind::Secondary, true) {
+        y += 6.0 * s;
+
+        // Restore defaults row.
+        let r = Rect::new(g.rows_x, y, g.right - g.rows_x, 44.0 * s);
+        let bw = 150.0 * s;
+        let btn_r = Rect::new(r.right() - 10.0 * s - bw, r.y + (r.h - 30.0 * s) * 0.5, bw, 30.0 * s);
+        self.row_text(ui, &g, r, "shortcuts.reset", "Restore defaults", "", (r.w - bw - 30.0 * s).max(100.0 * s), false);
+        if ui.button(btn_r, "Reset shortcuts", ButtonKind::Secondary, true) {
             self.cancel_capture();
             self.draft.hotkeys = HotkeysConfig::default();
-            self.status = "Shortcuts reset to defaults (save to apply)".into();
+            self.dirty = true;
+            self.status = "Shortcuts reset to defaults.".into();
         }
+        y += r.h;
         let _ = y;
-    }
-
-    // ---- Advanced ------------------------------------------------------------
-
-    /// Advanced page: upload destinations and workflows behind one sub-tab switch.
-    fn draw_advanced(&mut self, ui: &mut Ctx, view: Rect) {
-        let s = ui.s;
-        let x = view.x;
-        let y = view.y;
-        if let Some(i) = ui.segmented(Rect::new(x, y, 220.0 * s, H_CTL * s), &["Uploads", "Workflows"], self.adv_tab.min(1)) {
-            self.commit_focus();
-            self.commit_http_headers();
-            self.cancel_capture();
-            self.adv_tab = i;
-            self.scroll = 0.0;
-        }
-        let body = Rect::new(view.x, view.y + 44.0 * s, view.w, (view.h - 44.0 * s).max(60.0 * s));
-        if self.adv_tab == 1 {
-            self.draw_workflows(ui, body);
-        } else {
-            self.draw_uploads(ui, body);
-        }
-    }
-
-    // ---- Uploads -------------------------------------------------------------
-
-    fn draw_uploads(&mut self, ui: &mut Ctx, view: Rect) {
-        let s = ui.s;
-        let th = *ui.theme;
-        let x = view.x;
-        let w = view.w - 8.0 * s;
-        let base_y = view.y - self.scroll + 2.0 * s;
-
-        self.draft.sanitize();
-        if self.draft.uploads.is_empty() {
-            self.draft.uploads.push(UploadDestination::default());
-        }
-        let sel = self.upload_sel.min(self.draft.uploads.len() - 1);
-        self.upload_sel = sel;
-
-        let list_w = 230.0 * s;
-        self.section(ui, x, base_y, list_w, "DESTINATIONS");
-        let mut ly = base_y + 28.0 * s;
-        let mut pending_sel: Option<usize> = None;
-        let listing: Vec<(usize, String, &'static str, bool, bool)> = self
-            .draft
-            .uploads
-            .iter()
-            .enumerate()
-            .map(|(i, u)| {
-                let kind = match u.kind {
-                    UploadKind::Folder { .. } => "Folder",
-                    UploadKind::Imgur { .. } => "Imgur",
-                    UploadKind::Http { .. } => "HTTP",
-                };
-                (i, u.name.clone(), kind, self.draft.default_upload == u.id, u.enabled)
-            })
-            .collect();
-        for (i, name, kind, is_def, enabled) in listing {
-            let r = Rect::new(x - 8.0 * s, ly, list_w + 8.0 * s, 42.0 * s);
-            let active = i == sel;
-            let hover = ui.hover(r);
-            if active {
-                ui.c.fill_round(r, 4.0 * s, th.surface);
-                ui.c.fill_round(Rect::new(r.x, r.y + 9.0 * s, 3.0 * s, r.h - 18.0 * s), 1.5 * s, th.accent);
-            } else if hover {
-                let wash = self.row_wash(ui);
-                ui.c.fill_round(r, 4.0 * s, wash);
-            }
-            let fg = th.text;
-            ui.c.text(
-                &crate::util::truncate_chars(&name, 24),
-                Rect::new(r.x + 10.0 * s, r.y + 2.0 * s, r.w - 20.0 * s, 19.0 * s),
-                13.0 * s,
-                W_MEDIUM,
-                if enabled { fg } else { th.text_disabled },
-                TAlign::Left,
-                TVAlign::Middle,
-                false,
-            );
-            let mut meta = kind.to_string();
-            if is_def {
-                meta.push_str(" · default");
-            }
-            if !enabled {
-                meta.push_str(" · off");
-            }
-            ui.c.label(&meta, Rect::new(r.x + 10.0 * s, r.y + 21.0 * s, r.w - 20.0 * s, 16.0 * s), 11.0 * s, th.text_secondary);
-            if ui.clicked(r) {
-                pending_sel = Some(i);
-            }
-            if ui.right_clicked(r) {
-                pending_sel = Some(i);
-            }
-            ly += 44.0 * s;
-        }
-        if let Some(i) = pending_sel {
-            if i != sel {
-                self.commit_focus();
-                self.commit_http_headers();
-                self.upload_sel = i;
-            }
-        }
-        let btn_y = ly + 6.0 * s;
-        if ui.button(Rect::new(x, btn_y, 96.0 * s, 32.0 * s), "Add", ButtonKind::Secondary, true) {
-            self.commit_focus();
-            self.commit_http_headers();
-            let mut n = self.draft.uploads.len() + 1;
-            let mut id = format!("dest-{n}");
-            while self.draft.uploads.iter().any(|u| u.id == id) {
-                n += 1;
-                id = format!("dest-{n}");
-            }
-            self.draft.uploads.push(UploadDestination { id, name: "New destination".into(), enabled: true, kind: UploadKind::Folder { folder: String::new() } });
-            self.upload_sel = self.draft.uploads.len() - 1;
-        }
-        if ui.button(Rect::new(x + 104.0 * s, btn_y, 96.0 * s, 32.0 * s), "Remove", ButtonKind::Ghost, self.draft.uploads.len() > 1) {
-            if self.draft.uploads.len() > 1 {
-                self.commit_focus();
-                self.commit_http_headers();
-                let removed = self.draft.uploads.remove(sel);
-                if self.draft.default_upload == removed.id {
-                    self.draft.default_upload = self.draft.uploads.iter().find(|u| u.enabled).map(|u| u.id.clone()).unwrap_or_else(|| self.draft.uploads[0].id.clone());
-                }
-                self.upload_sel = sel.min(self.draft.uploads.len() - 1);
-            }
-        }
-
-        // Flat vertical separator between the list and the editor.
-        let sep_x = x + list_w + 18.0 * s;
-        ui.c.fill_rect(Rect::new(sep_x, view.y + 2.0 * s, 1.0, (view.h - 8.0 * s).max(0.0)), {
-            let b = th.border;
-            Color { a: (b.a * 0.7).max(0.05), ..b }
-        });
-
-        let ex = sep_x + 20.0 * s;
-        let ew = (x + w - ex).max(260.0 * s);
-        let sel = self.upload_sel.min(self.draft.uploads.len() - 1);
-        self.upload_sel = sel;
-        let dest = self.draft.uploads[sel].clone();
-        let mut ey = base_y;
-
-        self.form_label(ui, ex, ey, ew, "Name");
-        ey += 20.0 * s;
-        self.text_field(ui, Rect::new(ex, ey, ew, 34.0 * s), Focus::UploadName(sel), "Destination name");
-        ey += 42.0 * s;
-
-        let mut enabled = dest.enabled;
-        toggle(ui, Rect::new(ex - 10.0 * s, ey, ew + 10.0 * s, 36.0 * s), "Enabled", "", &mut enabled);
-        if enabled != dest.enabled {
-            self.draft.uploads[sel].enabled = enabled;
-        }
-        ey += 44.0 * s;
-
-        self.form_label(ui, ex, ey, ew, "Type");
-        ey += 20.0 * s;
-        let kind_idx = match dest.kind {
-            UploadKind::Folder { .. } => 0,
-            UploadKind::Imgur { .. } => 1,
-            UploadKind::Http { .. } => 2,
-        };
-        if let Some(i) = ui.segmented(Rect::new(ex, ey, ew.min(320.0 * s), 34.0 * s), &["Folder", "Imgur", "HTTP"], kind_idx) {
-            self.commit_focus();
-            self.commit_http_headers();
-            let new_kind = match i {
-                0 => UploadKind::Folder { folder: String::new() },
-                1 => UploadKind::Imgur { client_id: String::new() },
-                _ => UploadKind::Http {
-                    url: String::new(),
-                    method: "POST".into(),
-                    field: "file".into(),
-                    headers: Vec::new(),
-                    response_path: String::new(),
-                    response_header: String::new(),
-                },
-            };
-            if let Some(d) = self.draft.uploads.get_mut(sel) {
-                d.kind = new_kind;
-            }
-            return;
-        }
-        ey += 46.0 * s;
-
-        match &dest.kind {
-            UploadKind::Folder { .. } => {
-                self.form_label(ui, ex, ey, ew, "Folder path");
-                ey += 20.0 * s;
-                self.text_field(ui, Rect::new(ex, ey, ew, 34.0 * s), Focus::UploadFolder(sel), "Default uploads folder");
-                ey += 42.0 * s;
-                let default_up = self.paths.uploads_dir.to_string_lossy().to_string();
-                let hint = ellipsize(ui.c, &format!("Default: {default_up}"), 11.5 * s, W_REGULAR, ew);
-                self.hint(ui, ex, ey, ew, &hint);
-                ey += 28.0 * s;
-            }
-            UploadKind::Imgur { .. } => {
-                self.form_label(ui, ex, ey, ew, "Imgur Client ID");
-                ey += 20.0 * s;
-                self.text_field(ui, Rect::new(ex, ey, ew, 34.0 * s), Focus::UploadImgur(sel), "Imgur Client ID");
-                ey += 42.0 * s;
-                self.hint(ui, ex, ey, ew, "Create an anonymous Client ID at api.imgur.com/oauth2/addclient.");
-                ey += 28.0 * s;
-            }
-            UploadKind::Http { url, method, response_path, response_header, .. } => {
-                let method_is_put = method.eq_ignore_ascii_case("PUT");
-                self.form_label(ui, ex, ey, ew, "Request URL");
-                ey += 20.0 * s;
-                self.text_field(ui, Rect::new(ex, ey, ew, 34.0 * s), Focus::UploadUrl(sel), "https://example.com/upload");
-                ey += 42.0 * s;
-                ui.c.text("Method", Rect::new(ex, ey, 120.0 * s, 32.0 * s), 14.0 * s, W_REGULAR, th.text, TAlign::Left, TVAlign::Middle, false);
-                if let Some(i) = ui.segmented(Rect::new(ex + 84.0 * s, ey, 140.0 * s, 32.0 * s), &["POST", "PUT"], if method_is_put { 1 } else { 0 }) {
-                    if let Some(u) = self.draft.uploads.get_mut(sel) {
-                        if let UploadKind::Http { method, .. } = &mut u.kind {
-                            *method = if i == 1 { "PUT".into() } else { "POST".into() };
-                        }
-                    }
-                }
-                ey += 42.0 * s;
-                if !method_is_put {
-                    self.form_label(ui, ex, ey, 200.0 * s, "File field");
-                    ey += 20.0 * s;
-                    self.text_field(ui, Rect::new(ex, ey, 200.0 * s, 34.0 * s), Focus::UploadField(sel), "file");
-                    ey += 42.0 * s;
-                }
-                self.form_label(ui, ex, ey, ew, "Headers");
-                ey += 20.0 * s;
-                self.text_field(ui, Rect::new(ex, ey, ew, 34.0 * s), Focus::UploadHeaders(sel), "Authorization: Bearer token; X-Api-Key: value");
-                ey += 42.0 * s;
-                self.form_label(ui, ex, ey, ew / 2.0 - 6.0 * s, "Response JSON path");
-                self.form_label(ui, ex + ew / 2.0 + 6.0 * s, ey, ew / 2.0 - 6.0 * s, "Response header");
-                ey += 20.0 * s;
-                self.text_field(ui, Rect::new(ex, ey, ew / 2.0 - 6.0 * s, 34.0 * s), Focus::UploadRespPath(sel), "data.link");
-                self.text_field(ui, Rect::new(ex + ew / 2.0 + 6.0 * s, ey, ew / 2.0 - 6.0 * s, 34.0 * s), Focus::UploadRespHeader(sel), "Location (optional)");
-                ey += 40.0 * s;
-                self.hint(ui, ex, ey, ew, "POST sends a form file; PUT sends the raw PNG.");
-                ey += 24.0 * s;
-                let _ = (url, response_path, response_header);
-            }
-        }
-
-        let is_default = self.draft.default_upload == dest.id;
-        if is_default {
-            ui.badge(Rect::new(ex, ey + 4.0 * s, 150.0 * s, 24.0 * s), "Default destination", th.surface, th.accent);
-        } else if ui.button(Rect::new(ex, ey, 160.0 * s, 32.0 * s), "Make default", ButtonKind::Secondary, dest.enabled) {
-            self.commit_focus();
-            self.commit_http_headers();
-            self.draft.default_upload = dest.id.clone();
-        }
-        let _ = ey;
-    }
-
-    // ---- Workflows -----------------------------------------------------------
-
-    fn draw_workflows(&mut self, ui: &mut Ctx, view: Rect) {
-        let s = ui.s;
-        let th = *ui.theme;
-        let x = view.x;
-        let w = view.w - 8.0 * s;
-        let base_y = view.y - self.scroll + 2.0 * s;
-
-        let list_w = 230.0 * s;
-        self.section(ui, x, base_y, list_w, "WORKFLOWS");
-        if self.workflow_sel >= self.draft.workflows.len() && !self.draft.workflows.is_empty() {
-            self.workflow_sel = self.draft.workflows.len() - 1;
-        }
-        let sel = if self.draft.workflows.is_empty() { 0 } else { self.workflow_sel.min(self.draft.workflows.len() - 1) };
-        let listing: Vec<(usize, String, &'static str, String)> = self
-            .draft
-            .workflows
-            .iter()
-            .enumerate()
-            .map(|(i, wf)| (i, wf.name.clone(), wf.mode.label(), wf.hotkey.clone()))
-            .collect();
-        let mut ly = base_y + 28.0 * s;
-        let mut pending: Option<usize> = None;
-        for (i, name, mode, hk) in listing {
-            let r = Rect::new(x - 8.0 * s, ly, list_w + 8.0 * s, 46.0 * s);
-            let active = i == sel && !self.draft.workflows.is_empty();
-            if active {
-                ui.c.fill_round(r, 4.0 * s, th.surface);
-                ui.c.fill_round(Rect::new(r.x, r.y + 10.0 * s, 3.0 * s, r.h - 20.0 * s), 1.5 * s, th.accent);
-            } else if ui.hover(r) {
-                let wash = self.row_wash(ui);
-                ui.c.fill_round(r, 4.0 * s, wash);
-            }
-            let fg = th.text;
-            ui.c.text(
-                &crate::util::truncate_chars(&name, 24),
-                Rect::new(r.x + 10.0 * s, r.y + 3.0 * s, r.w - 20.0 * s, 19.0 * s),
-                13.0 * s,
-                W_MEDIUM,
-                fg,
-                TAlign::Left,
-                TVAlign::Middle,
-                false,
-            );
-            let meta = if hk.trim().is_empty() { mode.to_string() } else { format!("{} · {}", mode, hk) };
-            ui.c.label(&crate::util::truncate_chars(&meta, 30), Rect::new(r.x + 10.0 * s, r.y + 22.0 * s, r.w - 20.0 * s, 16.0 * s), 11.0 * s, th.text_secondary);
-            if ui.clicked(r) {
-                pending = Some(i);
-            }
-            ly += 48.0 * s;
-        }
-        if self.draft.workflows.is_empty() {
-            ui.c.label("No workflows yet.", Rect::new(x, ly + 4.0 * s, list_w, 18.0 * s), 12.0 * s, th.text_secondary);
-            ly += 24.0 * s;
-        }
-        if let Some(i) = pending {
-            if i != sel || self.draft.workflows.is_empty() {
-                self.commit_focus();
-                self.cancel_capture();
-                self.workflow_sel = i;
-            }
-        }
-        let btn_y = ly + 6.0 * s;
-        if ui.button(Rect::new(x, btn_y, 96.0 * s, 32.0 * s), "Add", ButtonKind::Secondary, true) {
-            self.commit_focus();
-            self.cancel_capture();
-            let mut n = self.draft.workflows.len() + 1;
-            let mut id = format!("wf-{n}");
-            while self.draft.workflows.iter().any(|w| w.id == id) {
-                n += 1;
-                id = format!("wf-{n}");
-            }
-            let mut wf = Workflow::default();
-            wf.id = id;
-            wf.name = format!("Workflow {n}");
-            wf.tasks = Tasks { copy_image: true, save_file: true, upload: false, copy_url: false, pin: false, ocr: false, qr_scan: false, notify: true };
-            self.draft.workflows.push(wf);
-            self.workflow_sel = self.draft.workflows.len() - 1;
-        }
-        if ui.button(Rect::new(x + 104.0 * s, btn_y, 96.0 * s, 32.0 * s), "Remove", ButtonKind::Ghost, !self.draft.workflows.is_empty()) {
-            if !self.draft.workflows.is_empty() {
-                self.commit_focus();
-                self.cancel_capture();
-                self.draft.workflows.remove(sel);
-                self.workflow_sel = if self.draft.workflows.is_empty() { 0 } else { sel.min(self.draft.workflows.len() - 1) };
-            }
-        }
-
-        // Flat vertical separator between the list and the editor.
-        let sep_x = x + list_w + 18.0 * s;
-        ui.c.fill_rect(Rect::new(sep_x, view.y + 2.0 * s, 1.0, (view.h - 8.0 * s).max(0.0)), {
-            let b = th.border;
-            Color { a: (b.a * 0.7).max(0.05), ..b }
-        });
-
-        let ex = sep_x + 20.0 * s;
-        let ew = (x + w - ex).max(280.0 * s);
-        if self.draft.workflows.is_empty() {
-            ui.c.center_text("No workflow selected.", Rect::new(ex, base_y + 110.0 * s, ew, 26.0 * s), 13.0 * s, W_MEDIUM, th.text_secondary);
-            ui.c.center_text("Use Add to create one.", Rect::new(ex, base_y + 138.0 * s, ew, 22.0 * s), 12.0 * s, W_REGULAR, th.text_secondary);
-            return;
-        }
-        let sel = self.workflow_sel.min(self.draft.workflows.len() - 1);
-        let wf = self.draft.workflows[sel].clone();
-        let mut ey = base_y;
-
-        self.form_label(ui, ex, ey, ew, "Name");
-        ey += 20.0 * s;
-        self.text_field(ui, Rect::new(ex, ey, ew.min(440.0 * s), 34.0 * s), Focus::WorkflowName(sel), "Workflow name");
-        ey += 44.0 * s;
-
-        let half = (ew - 12.0 * s) / 2.0;
-        self.form_label(ui, ex, ey, half, "Capture mode");
-        self.form_label(ui, ex + half + 12.0 * s, ey, half, "Delay (ms)");
-        ey += 20.0 * s;
-        if ui.button(Rect::new(ex, ey, half, 34.0 * s), wf.mode.label(), ButtonKind::Secondary, true) {
-            self.commit_focus();
-            let all = WorkflowMode::ALL;
-            let idx = all.iter().position(|m| *m == wf.mode).unwrap_or(0);
-            let next = all[(idx + 1) % all.len()];
-            if let Some(wfr) = self.draft.workflows.get_mut(sel) {
-                wfr.mode = next;
-            }
-        }
-        self.text_field(ui, Rect::new(ex + half + 12.0 * s, ey, 110.0 * s, 34.0 * s), Focus::WorkflowDelay(sel), "0");
-        ey += 44.0 * s;
-
-        self.form_label(ui, ex, ey, ew, "Global hotkey");
-        ey += 20.0 * s;
-        let capturing = self.capturing == Some(HotkeySlot::Workflow(sel));
-        let hk_label = if capturing {
-            "Press keys…".to_string()
-        } else if wf.hotkey.trim().is_empty() {
-            "Not set".to_string()
-        } else {
-            wf.hotkey.clone()
-        };
-        let hk_w = ew.min(280.0 * s);
-        let hk_btn = Rect::new(ex, ey, hk_w, 34.0 * s);
-        if ui.button(hk_btn, &hk_label, if capturing { ButtonKind::Primary } else { ButtonKind::Secondary }, true) {
-            if capturing {
-                self.cancel_capture();
-            } else {
-                self.start_capture(HotkeySlot::Workflow(sel));
-            }
-        }
-        ey += 44.0 * s;
-
-        let default_name = self
-            .draft
-            .uploads
-            .iter()
-            .find(|u| u.id == self.draft.default_upload)
-            .map(|u| u.name.clone())
-            .unwrap_or_else(|| "default".into());
-        let mut opts: Vec<(String, String)> = vec![(String::new(), format!("Default upload ({default_name})"))];
-        for u in self.draft.uploads.iter().filter(|u| u.enabled) {
-            opts.push((u.id.clone(), u.name.clone()));
-        }
-        let cur_idx = opts.iter().position(|(id, _)| *id == wf.upload_destination).unwrap_or(0);
-        self.form_label(ui, ex, ey, ew, "Upload to");
-        ey += 20.0 * s;
-        if ui.button(Rect::new(ex, ey, ew.min(320.0 * s), 34.0 * s), &opts[cur_idx].1, ButtonKind::Secondary, true) {
-            let next = (cur_idx + 1) % opts.len();
-            if let Some(wfr) = self.draft.workflows.get_mut(sel) {
-                wfr.upload_destination = opts[next].0.clone();
-            }
-        }
-        ey += 48.0 * s;
-
-        ui.c.text("TASKS", Rect::new(ex, ey, ew, 16.0 * s), 11.0 * s, W_SEMIBOLD, th.text_secondary, TAlign::Left, TVAlign::Middle, false);
-        self.hairline(ui, ex, ew, ey + 19.0 * s);
-        ey += 26.0 * s;
-        let mut tasks = wf.tasks;
-        let col_w = (ew - 16.0 * s) / 2.0;
-        let ch = 30.0 * s;
-        let items: [(&str, &mut bool); 8] = [
-            ("Copy image", &mut tasks.copy_image),
-            ("Save file", &mut tasks.save_file),
-            ("Upload", &mut tasks.upload),
-            ("Copy URL", &mut tasks.copy_url),
-            ("Pin to screen", &mut tasks.pin),
-            ("Extract text (OCR)", &mut tasks.ocr),
-            ("Scan QR code", &mut tasks.qr_scan),
-            ("Notification", &mut tasks.notify),
-        ];
-        for (i, (label, val)) in items.into_iter().enumerate() {
-            let col = (i % 2) as f32;
-            let row = (i / 2) as f32;
-            let r = Rect::new(ex + col * (col_w + 16.0 * s), ey + row * ch, col_w, ch - 2.0 * s);
-            if ui.checkbox(r, label, *val, true) {
-                *val = !*val;
-            }
-        }
-        ey += 4.0 * ch + 8.0 * s;
-        if tasks != self.draft.workflows[sel].tasks {
-            if let Some(wfr) = self.draft.workflows.get_mut(sel) {
-                wfr.tasks = tasks;
-            }
-        }
-        let _ = ey;
     }
 
     // ---- About ---------------------------------------------------------------
 
-    fn draw_about(&mut self, ui: &mut Ctx, view: Rect) {
+    fn draw_about(&mut self, ui: &mut Ctx, view: Rect, col_x: f32, col_w: f32) {
         let s = ui.s;
         let th = *ui.theme;
-        let x = view.x;
-        let w = view.w - 8.0 * s;
+        let g = Self::group(col_x, col_w, s);
         let mut y = view.y - self.scroll + 4.0 * s;
 
-        // Identity: the RustSnip logo in front of the name, version and tagline.
-        const LOGO_KEY: u64 = 0x5253_4E49_504C_4F47; // "RSNIPLOG"
-        let lsz = 60.0 * s;
-        if ui.c.ensure_rgba(LOGO_KEY, &self.logo) {
-            ui.c.draw_image(LOGO_KEY, Rect::new(x, y, lsz, lsz), None, 1.0, true);
+        y = self.page_header(ui, col_x, col_w, y, "About", "Version, support and data folders.");
+        y = self.section_heading(ui, col_x, y, col_w, "RustSnip");
+        self.caption(ui, &g, y, "RustSnip");
+
+        // Identity: logo, name, version, tagline, licence.
+        let h = 76.0 * s;
+        let r = Rect::new(g.rows_x, y, (g.right - g.rows_x).max(240.0 * s), h);
+        self.anchors.push(("about.identity", r.y + self.scroll));
+        if self.flash == Some("about.identity") {
+            ui.c.fill_round(Rect::new(r.x - 10.0 * s, r.y + 1.0 * s, r.w + 20.0 * s, r.h - 2.0 * s), R_LG * s, th.accent_soft);
         }
-        let tx = x + lsz + 16.0 * s;
-        let tw = (w - lsz - 16.0 * s).max(80.0 * s);
-        ui.c.text("RustSnip", Rect::new(tx, y + 4.0 * s, 90.0 * s, 24.0 * s), 18.0 * s, W_SEMIBOLD, th.text, TAlign::Left, TVAlign::Middle, false);
+        const LOGO_KEY: u64 = 0x5253_4E49_504C_4F47; // "RSNIPLOG"
+        let lsz = 58.0 * s;
+        if ui.c.ensure_rgba(LOGO_KEY, &self.logo) {
+            ui.c.draw_image(LOGO_KEY, Rect::new(r.x, r.y + 4.0 * s, lsz, lsz), None, 1.0, true);
+        }
+        let tx = r.x + lsz + 16.0 * s;
+        let tw = (r.right() - tx - 10.0 * s).max(80.0 * s);
+        ui.c.text("RustSnip", Rect::new(tx, r.y + 5.0 * s, 90.0 * s, 24.0 * s), 18.0 * s, W_SEMIBOLD, th.text, TAlign::Left, TVAlign::Middle, false);
         let ver = format!("v{}", env!("CARGO_PKG_VERSION"));
         let (ver_w, _) = ui.c.measure_text(&ver, T_TINY * s, W_SEMIBOLD);
-        ui.badge(Rect::new(tx + 92.0 * s, y + 8.0 * s, ver_w + 16.0 * s, 18.0 * s), &ver, th.surface, th.text_secondary);
+        ui.badge(Rect::new(tx + 92.0 * s, r.y + 9.0 * s, ver_w + 16.0 * s, 18.0 * s), &ver, th.surface, th.text_secondary);
         let tag = ellipsize(ui.c, "Fast, native screen capture for Windows. Rust, Win32, Direct2D, SQLite.", 12.0 * s, W_REGULAR, tw);
-        ui.c.text(&tag, Rect::new(tx, y + 30.0 * s, tw, 17.0 * s), 12.0 * s, W_REGULAR, th.text_secondary, TAlign::Left, TVAlign::Middle, false);
-        ui.c.text("MIT License · © 2026 Marco Garganigo", Rect::new(tx, y + 47.0 * s, tw, 15.0 * s), 11.5 * s, W_REGULAR, th.text_secondary, TAlign::Left, TVAlign::Middle, false);
-        y += lsz + 18.0 * s;
+        ui.c.text(&tag, Rect::new(tx, r.y + 31.0 * s, tw, 17.0 * s), 12.0 * s, W_REGULAR, th.text_secondary, TAlign::Left, TVAlign::Middle, false);
+        ui.c.text("MIT License · © 2026 Marco Garganigo", Rect::new(tx, r.y + 48.0 * s, tw, 15.0 * s), 11.5 * s, W_REGULAR, th.text_secondary, TAlign::Left, TVAlign::Middle, false);
+        y += h;
 
-        self.section(ui, x, y, w, "SUPPORT RUSTSNIP");
-        y += 28.0 * s;
-        self.hint(ui, x, y, w, "RustSnip is free and open source. If it saves you time, you can buy me a coffee.");
-        y += 22.0 * s;
+        self.hair_gap(ui, &g, &mut y);
+        self.caption(ui, &g, y, "Support");
+        let r = Rect::new(g.rows_x, y, (g.right - g.rows_x).max(240.0 * s), 74.0 * s);
+        self.anchors.push(("about.support", r.y + self.scroll));
+        let hint = ellipsize(ui.c, "RustSnip is free and open source. If it saves you time, you can buy me a coffee.", 12.0 * s, W_REGULAR, r.w - 20.0 * s);
+        ui.c.text(&hint, Rect::new(r.x, r.y + 2.0 * s, r.w - 20.0 * s, 18.0 * s), 12.0 * s, W_REGULAR, th.text_secondary, TAlign::Left, TVAlign::Middle, false);
         const KOFI_URL: &str = "https://ko-fi.com/N4N11JMHWH";
         const REPO_URL: &str = "https://github.com/marcogarganigo/RustSnip";
-        if ui.button_icon(Rect::new(x, y, 168.0 * s, H_CTL * s), Icon::Coffee, "Buy me a coffee", ButtonKind::Primary, true) {
+        if ui.button_icon(Rect::new(r.x, r.y + 28.0 * s, 172.0 * s, H_CTL * s), Icon::Coffee, "Buy me a coffee", ButtonKind::Primary, true) {
             let _ = shell_open_path(KOFI_URL);
         }
-        if ui.button_icon(Rect::new(x + 176.0 * s, y, 146.0 * s, H_CTL * s), Icon::GitHub, "GitHub repo", ButtonKind::Secondary, true) {
+        if ui.button_icon(Rect::new(r.x + 180.0 * s, r.y + 28.0 * s, 150.0 * s, H_CTL * s), Icon::GitHub, "GitHub repo", ButtonKind::Secondary, true) {
             let _ = shell_open_path(REPO_URL);
         }
-        y += H_CTL * s + 18.0 * s;
+        y += r.h;
 
-        self.section(ui, x, y, w, "DATA");
-        y += 28.0 * s;
-        self.field_label(ui, x, y + 2.0 * s, 296.0 * s - 16.0 * s, "History limit", "How many captures RustSnip keeps.");
-        self.text_field(ui, Rect::new(x + 296.0 * s, y + 2.0 * s, 88.0 * s, H_CTL * s), Focus::HistoryLimit, "500");
-        ui.c.label("captures", Rect::new(x + 296.0 * s + 96.0 * s, y + 2.0 * s, 100.0 * s, H_CTL * s), 13.0 * s, th.text_secondary);
-        y += 46.0 * s;
-        let rows: Vec<(&str, String)> = vec![
-            ("Config", self.paths.config_file.to_string_lossy().to_string()),
-            ("History", self.paths.db_file.to_string_lossy().to_string()),
-            ("Captures", self.paths.effective_save_dir(&self.draft).to_string_lossy().to_string()),
-            ("Log", self.paths.log_file.to_string_lossy().to_string()),
-        ];
-        for (label, val) in &rows {
-            ui.c.label_w(label, Rect::new(x, y, 84.0 * s, 22.0 * s), 12.0 * s, W_MEDIUM, th.text_secondary);
-            let txt = ellipsize(ui.c, val, 12.0 * s, W_REGULAR, w - 90.0 * s);
-            ui.c.text(&txt, Rect::new(x + 90.0 * s, y, w - 90.0 * s, 22.0 * s), 12.0 * s, W_REGULAR, th.text, TAlign::Left, TVAlign::Middle, false);
-            y += 24.0 * s;
-        }
-        y += 10.0 * s;
-        if ui.button_icon(Rect::new(x, y, 140.0 * s, H_CTL * s), Icon::Folder, "Config folder", ButtonKind::Secondary, true) {
+        self.hair_gap(ui, &g, &mut y);
+        self.caption(ui, &g, y, "Storage");
+
+        // History limit.
+        let r = self.row_rect(&g, y, true, s);
+        let inp_r = Rect::new(r.right() - 10.0 * s - 80.0 * s, r.y + (r.h - H_CTL * s) * 0.5, 80.0 * s, H_CTL * s);
+        self.row_text(ui, &g, r, "about.historylimit", "History limit", "How many captures RustSnip keeps.", (inp_r.x - r.x - 16.0 * s).max(80.0 * s), false);
+        self.text_field(ui, inp_r, Focus::HistoryLimit, "500");
+        ui.c.text("captures", Rect::new(inp_r.right() + 8.0 * s, r.y, 70.0 * s, r.h), 12.5 * s, W_REGULAR, th.text_secondary, TAlign::Left, TVAlign::Middle, false);
+        y += r.h;
+
+        // Folder rows with a chevron: click opens the folder or file.
+        let cfg_file = self.paths.config_file.to_string_lossy().to_string();
+        let cap_dir = self.paths.effective_save_dir(&self.draft).to_string_lossy().to_string();
+        let log_file = self.paths.log_file.to_string_lossy().to_string();
+        if self.nav_row(ui, &g, &mut y, "about.config", "Config folder", &cfg_file, true) {
             let _ = reveal_in_explorer(&self.paths.config_file);
         }
-        if ui.button_icon(Rect::new(x + 148.0 * s, y, 120.0 * s, H_CTL * s), Icon::FolderOpen, "Captures", ButtonKind::Secondary, true) {
+        if self.nav_row(ui, &g, &mut y, "about.captures", "Captures folder", &cap_dir, true) {
             let dir = self.paths.effective_save_dir(&self.draft);
             let _ = std::fs::create_dir_all(&dir);
             let _ = shell_open_path(&dir.to_string_lossy());
         }
-        if ui.button_icon(Rect::new(x + 276.0 * s, y, 116.0 * s, H_CTL * s), Icon::FileText, "Log file", ButtonKind::Secondary, self.paths.log_file.exists()) {
+        let log_ok = self.paths.log_file.exists();
+        if self.nav_row(ui, &g, &mut y, "about.log", "Log file", &log_file, log_ok) {
             let _ = shell_open_path(&self.paths.log_file.to_string_lossy());
         }
         let _ = y;
+    }
+
+    /// Navigation row: label on the left, current value and a chevron on the
+    /// right. The whole row opens the target when clicked.
+    fn nav_row(&mut self, ui: &mut Ctx, g: &Group, y: &mut f32, key: &'static str, title: &str, value: &str, enabled: bool) -> bool {
+        let s = ui.s;
+        let th = *ui.theme;
+        let r = self.row_rect(g, *y, false, s);
+        let hot = enabled && r.contains(ui.input.mouse) && ui.input.scroll_drag.is_none();
+        let arrow = 14.0 * s;
+        let val_w = (r.w * 0.42).clamp(120.0 * s, 260.0 * s);
+        let label_w = (r.w - val_w - arrow - 38.0 * s).max(90.0 * s);
+        self.row_text(ui, g, r, key, title, "", label_w, hot);
+        let v = ellipsize(ui.c, value, 12.0 * s, W_REGULAR, val_w);
+        let tc = if enabled { th.text_secondary } else { th.text_disabled };
+        ui.c.right_text(&v, Rect::new(r.right() - 10.0 * s - arrow - 14.0 * s - val_w, r.y, val_w, r.h), 12.0 * s, W_REGULAR, tc);
+        draw_icon(
+            ui.c,
+            Icon::ChevronRight,
+            Rect::new(r.right() - 10.0 * s - arrow, r.y + (r.h - arrow) * 0.5, arrow, arrow),
+            if hot { th.text } else { tc },
+            1.0,
+        );
+        if r.contains(ui.input.mouse) {
+            ui.input.cursor = if enabled { CursorKind::Hand } else { CursorKind::Arrow };
+        }
+        let clicked = enabled && ui.clicked(r);
+        *y += r.h;
+        clicked
+    }
+
+}
+
+/// Search anchor key for a main hotkey row (keys come from `HotkeysConfig::entries`).
+fn hotkey_anchor(key: &str) -> &'static str {
+    match key {
+        "region" => "shortcuts.region",
+        "window" => "shortcuts.window",
+        "fullscreen" => "shortcuts.fullscreen",
+        "last_region" => "shortcuts.lastregion",
+        "scrolling" => "shortcuts.scrolling",
+        "record_mp4" => "shortcuts.recmp4",
+        "record_gif" => "shortcuts.recgif",
+        "color_picker" => "shortcuts.color",
+        "ocr" => "shortcuts.ocr",
+        "qr_scan" => "shortcuts.qr",
+        "history" => "shortcuts.history",
+        _ => "shortcuts.printscreen",
     }
 }
 
@@ -2242,12 +2194,6 @@ fn compact_btn(ui: &mut Ctx, rect: Rect, icon: Icon, label: &str, kind: CompactK
     enabled && ui.clicked(rect)
 }
 
-fn toggle(ui: &mut Ctx, rect: Rect, title: &str, desc: &str, value: &mut bool) {
-    if ui.toggle_row(rect, title, desc, *value, true) {
-        *value = !*value;
-    }
-}
-
 unsafe fn paint(hwnd: HWND) {
     let mut ps = PAINTSTRUCT::default();
     let _ = BeginPaint(hwnd, &mut ps);
@@ -2256,32 +2202,51 @@ unsafe fn paint(hwnd: HWND) {
         if let Some(st) = state(hwnd) {
             if std::env::var_os("RUSTSNIP_SNAPSHOT_DIR").is_some() {
                 let tabs = [
-                    (Tab::History, 0usize, "history"),
-                    (Tab::Capture, 0, "settings-capture"),
-                    (Tab::Video, 0, "settings-video"),
-                    (Tab::Shortcuts, 0, "settings-shortcuts"),
-                    (Tab::Advanced, 0, "settings-uploads"),
-                    (Tab::Advanced, 1, "settings-workflows"),
-                    (Tab::About, 0, "settings-about"),
+                    (Tab::History, "history"),
+                    (Tab::Capture, "settings-capture"),
+                    (Tab::Video, "settings-video"),
+                    (Tab::Appearance, "settings-appearance"),
+                    (Tab::Shortcuts, "settings-shortcuts"),
+                    (Tab::About, "settings-about"),
                 ];
                 let saved = st.tab;
-                let saved_adv = st.adv_tab;
                 st.hist = HistoryStore::default();
                 st.hist.reload();
                 st.hist_view_list = false;
                 if let Some(rec) = st.hist.records.iter().find(|r| r.kind == "image").or(st.hist.records.first()) {
                     st.hist.selected = Some(rec.id);
                 }
-                for (t, adv, name) in tabs {
+                for (t, name) in tabs {
                     st.tab = t;
-                    st.adv_tab = adv;
                     st.scroll = 0.0;
                     st.hist_scroll = 0.0;
-                    crate::gfx::snapshot_to_env(name, cw as u32, ch as u32, |c| draw(c, st));
+                    st.goto = None;
+                    st.flash = None;
+                    st.focus = None;
+                    st.search_query.clear();
+                    st.search_results.clear();
+                    crate::gfx::snapshot_to_env(name, cw as u32, ch as u32, |c| {
+                        let _ = draw(c, st);
+                    });
                 }
-                st.tab = saved;
-                st.adv_tab = saved_adv;
+                // Search overlay: a query typed in the top search box.
+                st.tab = Tab::Capture;
                 st.scroll = 0.0;
+                st.focus = Some(Focus::Search);
+                st.search_query = "theme".into();
+                st.refresh_search();
+                st.search_panel = Rect::new(0.0, 0.0, 0.0, 0.0);
+                crate::gfx::snapshot_to_env("settings-search", cw as u32, ch as u32, |c| {
+                    let _ = draw(c, st);
+                });
+                st.tab = saved;
+                st.scroll = 0.0;
+                st.hist_scroll = 0.0;
+                st.search_query.clear();
+                st.search_results.clear();
+                st.focus = None;
+                st.goto = None;
+                st.flash = None;
                 let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
                 let _ = EndPaint(hwnd, &ps);
                 return;
@@ -2291,11 +2256,14 @@ unsafe fn paint(hwnd: HWND) {
             // armed delete, filters...). Schedule one follow-up frame so the result
             // of every click is visible immediately.
             let had_click = st.input.click.is_some() || st.input.dbl_click.is_some() || st.input.right_click.is_some();
-            let res = surf.render(cw as u32, ch as u32, |c| draw(c, st));
+            let mut needs_frame = false;
+            let res = surf.render(cw as u32, ch as u32, |c| {
+                needs_frame = draw(c, st);
+            });
             st.surface = surf;
             st.cursor_kind = st.input.cursor;
             st.input.finish_frame();
-            if had_click || matches!(res, Err(RenderError::Recreate)) {
+            if had_click || needs_frame || matches!(res, Err(RenderError::Recreate)) {
                 let _ = InvalidateRect(hwnd, None, false);
             }
         }
@@ -2303,179 +2271,123 @@ unsafe fn paint(hwnd: HWND) {
     let _ = EndPaint(hwnd, &ps);
 }
 
-fn draw(c: &mut Canvas, st: &mut SettingsState) {
+/// Draws one frame. Returns true when the frame changed state that needs a
+/// follow-up paint (search jump scroll).
+fn draw(c: &mut Canvas, st: &mut SettingsState) -> bool {
     let s = st.s;
     let (cw, ch) = c.size();
     let theme = st.theme.clone();
     c.clear(theme.bg);
     let mut input = std::mem::take(&mut st.input);
+    let mut repaint = false;
+    st.anchors.clear();
+
+    // ---- overlay click routing: the search panel sees a click before the page
+    // below it, so the control under the pointer never reacts by accident. ----
+    let mut panel_click: Option<Point> = None;
+    if st.focus == Some(Focus::Search) {
+        if let Some(p) = input.click {
+            let in_search = st.search_rect.contains(p);
+            let in_panel = st.search_open() && st.search_panel.contains(p);
+            if in_panel {
+                panel_click = Some(p);
+                input.click = None;
+            } else if !in_search {
+                // Clicking elsewhere closes the search; the click reaches its target.
+                st.focus = None;
+                st.search_query.clear();
+                st.search_results.clear();
+                st.search_sel = 0;
+                st.search_panel = Rect::new(0.0, 0.0, 0.0, 0.0);
+            }
+        }
+    }
+    // Clicking away from a focused text or number field commits it (the value
+    // applies at the end of the frame); the click still reaches its target.
+    if input.click.is_some() && !matches!(st.focus, None | Some(Focus::Search) | Some(Focus::HistSearch)) {
+        st.commit_focus();
+    }
+    if input.click.is_some() || panel_click.is_some() {
+        st.flash = None;
+    }
+
+    let footer_h = FOOTER_H * s;
+    let search_w = (560.0 * s).min(cw - 80.0 * s);
+    let search_r = Rect::new((cw - search_w) * 0.5, 10.0 * s, search_w, 34.0 * s);
+
     {
         let mut ui = Ctx { c, input: &mut input, theme: &theme, s };
 
-        let tb_h = titlebar_h(s);
-        let sb_w = SIDEBAR_W * s;
-        let footer_h = FOOTER_H * s;
-        let zoomed = unsafe { IsZoomed(st.hwnd).as_bool() };
-
-        // ---- window chrome: one calm frame (title bar + sidebar) around the content ----
-        // Title bar and sidebar share the panel tone; a hairline separates them from the page.
-        ui.c.fill_rect(Rect::new(0.0, 0.0, cw, tb_h), theme.bg_alt);
-        ui.c.fill_rect(Rect::new(0.0, tb_h, sb_w, ch - tb_h), theme.bg_alt);
-        ui.c.fill_rect(Rect::new(0.0, tb_h - 1.0, cw, 1.0), theme.border);
-        ui.c.fill_rect(Rect::new(sb_w - 1.0, tb_h, 1.0, ch - tb_h), theme.border);
-
-        // ---- title bar: logo + name on the left, window buttons on the right ----
-        const LOGO_KEY: u64 = 0x5253_4E49_504C_4F47; // "RSNIPLOG"
-        let logo_s = 18.0 * s;
-        let logo_r = Rect::new(14.0 * s, (tb_h - logo_s) * 0.5, logo_s, logo_s);
-        if ui.c.ensure_rgba(LOGO_KEY, st.logo) {
-            ui.c.draw_image(LOGO_KEY, logo_r, None, 1.0, true);
+        // ---- top search box (centred) ----
+        let q = st.search_query.clone();
+        let out = ui.search_box(search_r, &q, st.focus == Some(Focus::Search), "Search settings…");
+        if out.cleared {
+            st.search_query.clear();
+            st.search_results.clear();
+            st.search_sel = 0;
+            st.search_panel = Rect::new(0.0, 0.0, 0.0, 0.0);
         }
-        ui.c.text("RustSnip", Rect::new(logo_r.right() + 9.0 * s, 0.0, 200.0 * s, tb_h), 13.0 * s, W_SEMIBOLD, theme.text, TAlign::Left, TVAlign::Middle, false);
-        let hover_wash = if theme.dark { Color::new(1.0, 1.0, 1.0, 0.08) } else { Color::new(0.0, 0.0, 0.0, 0.06) };
-        let press_wash = if theme.dark { Color::new(1.0, 1.0, 1.0, 0.14) } else { Color::new(0.0, 0.0, 0.0, 0.10) };
-        let mut win_action: Option<WinBtn> = None;
-        for b in [WinBtn::Min, WinBtn::Max, WinBtn::Close] {
-            let r = win_btn_rect(b, cw, s);
-            let hover = ui.hover(r);
-            let pressed = hover && ui.input.mouse_down;
-            let fill = if b == WinBtn::Close && (hover || pressed) {
-                if pressed {
-                    theme.danger.mix(Color::new(0.0, 0.0, 0.0, 1.0), 0.15)
-                } else {
-                    theme.danger
-                }
-            } else if pressed {
-                press_wash
-            } else if hover {
-                hover_wash
-            } else {
-                Color::new(0.0, 0.0, 0.0, 0.0)
-            };
-            if fill.a > 0.0 {
-                ui.c.fill_round(r, R_MD * s, fill);
-            }
-            let fg = if b == WinBtn::Close && (hover || pressed) {
-                Color::new(1.0, 1.0, 1.0, 1.0)
-            } else if hover || pressed {
-                theme.text
-            } else {
-                theme.text_secondary
-            };
-            let cc = r.center();
-            let sw = (1.4 * s).max(1.0);
-            let g = 5.0 * s;
-            match b {
-                WinBtn::Min => {
-                    ui.c.line(Point::new(cc.x - g, cc.y), Point::new(cc.x + g, cc.y), fg, sw);
-                }
-                WinBtn::Max => {
-                    if zoomed {
-                        // Restore glyph: front square plus the top and right edges of the back square.
-                        let a = 8.0 * s;
-                        ui.c.stroke_rect(Rect::new(cc.x - g, cc.y - g + 2.0 * s, a, a), fg, sw);
-                        ui.c.line(Point::new(cc.x - g + 2.0 * s, cc.y - g), Point::new(cc.x + g, cc.y - g), fg, sw);
-                        ui.c.line(Point::new(cc.x + g, cc.y - g), Point::new(cc.x + g, cc.y + g - 2.0 * s), fg, sw);
-                    } else {
-                        ui.c.stroke_rect(Rect::new(cc.x - g, cc.y - g, g * 2.0, g * 2.0), fg, sw);
-                    }
-                }
-                WinBtn::Close => {
-                    ui.c.line(Point::new(cc.x - g, cc.y - g), Point::new(cc.x + g, cc.y + g), fg, sw);
-                    ui.c.line(Point::new(cc.x - g, cc.y + g), Point::new(cc.x + g, cc.y - g), fg, sw);
-                }
-            }
-            if ui.clicked(r) {
-                win_action = Some(b);
-            }
-        }
-        if let Some(b) = win_action {
-            unsafe {
-                match b {
-                    WinBtn::Min => {
-                        let _ = ShowWindow(st.hwnd, SW_MINIMIZE);
-                    }
-                    WinBtn::Max => {
-                        // Native DWM maximise/restore animation, same as the caption button.
-                        let _ = ShowWindow(st.hwnd, if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
-                    }
-                    WinBtn::Close => {
-                        st.cancel_capture();
-                        let _ = PostMessageW(st.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
-                    }
-                }
-            }
+        if out.clicked && st.focus != Some(Focus::Search) {
+            st.set_focus(Focus::Search);
+            st.flash = None;
         }
 
-        // ---- sidebar: flat navigation + theme selector ----
-        let mut ty = tb_h + 12.0 * s;
-        for (t, icon, label) in TABS {
-            let r = Rect::new(10.0 * s, ty, sb_w - 20.0 * s, 34.0 * s);
-            if ui.tab(r, icon, label, st.tab == t) {
-                st.commit_focus();
-                st.cancel_capture();
-                st.tab = t;
-                st.scroll = 0.0;
-                st.hist_scroll = 0.0;
-                if t == Tab::History {
-                    st.hist.reload();
-                }
+        // ---- tab bar (centred) ----
+        let bar_y = search_r.bottom() + 8.0 * s;
+        let bar_h = 36.0 * s;
+        let mut widths = [0.0_f32; 6];
+        let mut total = 6.0 * s;
+        for (i, (_, _, label)) in TABS.iter().enumerate() {
+            let tw = ui.c.measure_text(label, 12.5 * s, W_MEDIUM).0;
+            widths[i] = 15.0 * s + 6.0 * s + tw + 24.0 * s;
+            if i > 0 {
+                total += 2.0 * s;
             }
-            ty += 36.0 * s;
+            total += widths[i];
         }
-        // Theme switch fixed at the bottom of the sidebar; it applies and saves at once.
-        let seg = Rect::new(12.0 * s, ch - 16.0 * s - 28.0 * s, sb_w - 24.0 * s, 28.0 * s);
-        ui.c.text("Theme", Rect::new(14.0 * s, seg.y - 22.0 * s, 120.0 * s, 16.0 * s), T_TINY * s, W_SEMIBOLD, theme.text_secondary, TAlign::Left, TVAlign::Middle, false);
-        let modes = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
-        let shown = if st.draft.theme == ThemeMode::Mocha { 2 } else { modes.iter().position(|m| *m == st.draft.theme).unwrap_or(2) };
-        if let Some(i) = ui.segmented(seg, &["Auto", "Light", "Dark"], shown) {
-            st.set_theme_now(modes[i]);
-        }
-
-        // ---- page header ----
-        let cx = sb_w + 24.0 * s;
-        let content_w = (cw - cx - 24.0 * s).max(320.0 * s);
-        let hy = tb_h + 14.0 * s;
-        let title: &str = match st.tab {
-            Tab::History => "History",
-            Tab::Capture => "Capture",
-            Tab::Video => "Video",
-            Tab::Shortcuts => "Shortcuts",
-            Tab::Advanced => "Advanced",
-            Tab::About => "About",
-        };
-        let subtitle: String = match st.tab {
-            Tab::History => {
-                if st.hist.error.is_some() {
-                    "Capture history".into()
-                } else if st.hist.total == 0 {
-                    "No captures yet".into()
-                } else if st.hist.total == 1 {
-                    "1 capture".into()
-                } else {
-                    format!("{} captures", st.hist.total)
-                }
+        let bar_w = total.min((cw - 32.0 * s).max(120.0 * s));
+        let bar_x = ((cw - bar_w) * 0.5).max(16.0 * s);
+        let bar_r = Rect::new(bar_x, bar_y, bar_w, bar_h);
+        ui.c.fill_round(bar_r, R_MD * s, theme.bg_alt);
+        ui.c.stroke_round(bar_r.inset(0.5), (R_MD - 0.5) * s, theme.border, 1.0);
+        ui.c.push_clip(Rect::new(bar_x + 3.0 * s, bar_y, (bar_w - 6.0 * s).max(0.0), bar_h));
+        let mut tx = bar_x + 3.0 * s;
+        for (i, (t, icon, label)) in TABS.iter().enumerate() {
+            let w = widths[i];
+            if tx + w > bar_x + bar_w - 2.5 * s {
+                break;
             }
-            Tab::Capture => "Screenshots: file, format and overlay.".into(),
-            Tab::Video => "MP4 video and GIF defaults.".into(),
-            Tab::Shortcuts => "The Windows screenshot keys and global shortcuts.".into(),
-            Tab::Advanced => "Upload destinations and automation workflows.".into(),
-            Tab::About => "Version, support and data folders.".into(),
-        };
-        let dirty = st.draft != st.orig;
-        ui.c.text(title, Rect::new(cx, hy, content_w, 26.0 * s), T_TITLE * s, W_SEMIBOLD, theme.text, TAlign::Left, TVAlign::Middle, false);
-        ui.c.label(&subtitle, Rect::new(cx, hy + 26.0 * s, content_w, 17.0 * s), 12.0 * s, theme.text_secondary);
-        if dirty && st.tab != Tab::History {
-            let (dw, _) = ui.c.measure_text("UNSAVED", T_TINY * s, W_SEMIBOLD);
-            let bw = dw + 16.0 * s;
-            ui.badge(Rect::new(cx + content_w - bw, hy + 4.0 * s, bw, 18.0 * s), "UNSAVED", theme.surface, theme.accent);
+            let r = Rect::new(tx, bar_y + 3.0 * s, w, bar_h - 6.0 * s);
+            if ui.tab(r, *icon, label, st.tab == *t) {
+                st.switch_tab(*t);
+            }
+            tx += w + 2.0 * s;
         }
+        ui.c.pop_clip();
 
-        let page_y = hy + 54.0 * s;
-        let page = Rect::new(cx, page_y, content_w, (ch - footer_h - page_y - 6.0 * s).max(120.0 * s));
+        // ---- page area ----
+        let page_y = bar_y + bar_h + 12.0 * s;
+        let page = Rect::new(22.0 * s, page_y, (cw - 44.0 * s).max(200.0 * s), (ch - footer_h - 6.0 * s - page_y).max(100.0 * s));
         if st.tab == Tab::History {
-            st.draw_history(&mut ui, page);
+            // History keeps its file-manager layout under the same page title.
+            let hy = page.y + 4.0 * s;
+            let subtitle: String = if st.hist.error.is_some() {
+                "Capture history".into()
+            } else if st.hist.total == 0 {
+                "No captures yet".into()
+            } else if st.hist.total == 1 {
+                "1 capture".into()
+            } else {
+                format!("{} captures", st.hist.total)
+            };
+            ui.c.text("History", Rect::new(page.x, hy, page.w - 20.0 * s, 30.0 * s), 23.0 * s, W_SEMIBOLD, theme.text, TAlign::Left, TVAlign::Middle, false);
+            ui.c.text(&subtitle, Rect::new(page.x, hy + 30.0 * s, page.w - 20.0 * s, 18.0 * s), 12.5 * s, W_REGULAR, theme.text_secondary, TAlign::Left, TVAlign::Middle, false);
+            let body_y = hy + 64.0 * s;
+            let body = Rect::new(page.x + 2.0 * s, body_y, (page.w - 4.0 * s).max(100.0 * s), (page.bottom() - body_y).max(80.0 * s));
+            st.draw_history(&mut ui, body);
         } else {
+            let col_w = (PAGE_COL * s).min((page.w - 16.0 * s).max(300.0 * s));
+            let col_x = page.x + (page.w - col_w) * 0.5;
             let content_h = st.tab_height(st.tab, s);
             // Keep clicks outside the page from hitting scrolled-off widgets.
             let saved_click = match ui.input.click {
@@ -2489,14 +2401,25 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) {
             ui.scroll_region(page, &mut st.scroll, content_h);
             ui.c.push_clip(page);
             match st.tab {
-                Tab::Capture => st.draw_capture(&mut ui, page),
-                Tab::Video => st.draw_video(&mut ui, page),
-                Tab::Shortcuts => st.draw_shortcuts(&mut ui, page),
-                Tab::Advanced => st.draw_advanced(&mut ui, page),
-                Tab::About => st.draw_about(&mut ui, page),
+                Tab::Capture => st.draw_capture(&mut ui, page, col_x, col_w),
+                Tab::Video => st.draw_video(&mut ui, page, col_x, col_w),
+                Tab::Appearance => st.draw_appearance(&mut ui, page, col_x, col_w),
+                Tab::Shortcuts => st.draw_shortcuts(&mut ui, page, col_x, col_w),
+                Tab::About => st.draw_about(&mut ui, page, col_x, col_w),
                 Tab::History => {}
             }
             ui.c.pop_clip();
+            if let Some(key) = st.goto.take() {
+                if let Some((_, ay)) = st.anchors.iter().find(|(k, _)| *k == key) {
+                    let max_off = (content_h - page.h).max(0.0);
+                    let target = (*ay - page.y - 96.0 * s).clamp(0.0, max_off);
+                    if (target - st.scroll).abs() > 0.5 {
+                        st.scroll = target;
+                        repaint = true;
+                    }
+                    st.flash = Some(key);
+                }
+            }
             if let Some(p) = saved_click {
                 ui.input.click = Some(p);
             }
@@ -2505,13 +2428,12 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) {
             }
         }
 
-        // ---- footer: status on the left, actions on the right (inside the content area) ----
+        // ---- footer: status on the left, actions on the right ----
         let fy = ch - footer_h;
-        ui.c.fill_rect(Rect::new(sb_w, fy, cw - sb_w, 1.0), theme.border);
+        ui.c.fill_rect(Rect::new(0.0, fy, cw, 1.0), theme.border);
         let btn_h = 30.0 * s;
         let by = fy + (footer_h - btn_h) * 0.5;
-        let save_r = Rect::new(cw - 24.0 * s - 92.0 * s, by, 92.0 * s, btn_h);
-        let close_r = Rect::new(save_r.x - 8.0 * s - 84.0 * s, by, 84.0 * s, btn_h);
+        let close_r = Rect::new(cw - 22.0 * s - 84.0 * s, by, 84.0 * s, btn_h);
         let hist_tab = st.tab == Tab::History;
         let err_now = if hist_tab { st.hist.error.as_ref() } else { st.error.as_ref() };
         let status_txt = if let Some(e) = err_now {
@@ -2521,16 +2443,11 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) {
         } else {
             st.status.clone()
         };
-        let mut status_right = if hist_tab { save_r.right() } else { close_r.x - 12.0 * s };
-        if dirty && !hist_tab {
-            ui.c.right_text("Unsaved", Rect::new(status_right - 60.0 * s, by, 60.0 * s, btn_h), 11.5 * s, W_MEDIUM, theme.accent);
-            status_right -= 70.0 * s;
-        }
         if !status_txt.is_empty() {
             let st_col = if err_now.is_some() { theme.danger } else { theme.text_secondary };
-            let avail = (status_right - cx).max(80.0 * s);
+            let avail = (close_r.x - 12.0 * s - 22.0 * s).max(80.0 * s);
             let txt = ellipsize(ui.c, &status_txt, 12.0 * s, W_REGULAR, avail);
-            ui.c.label(&txt, Rect::new(cx, by, avail, btn_h), 12.0 * s, st_col);
+            ui.c.text(&txt, Rect::new(22.0 * s, by, avail, btn_h), 12.0 * s, W_REGULAR, st_col, TAlign::Left, TVAlign::Middle, false);
         }
         // Text-only Close: the title bar already carries the X glyph.
         if ui.button(close_r, "Close", ButtonKind::Ghost, true) {
@@ -2538,26 +2455,35 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) {
                 let _ = PostMessageW(st.hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
             }
         }
-        if !hist_tab && ui.button_icon(save_r, Icon::Save, "Save", ButtonKind::Primary, dirty) {
-            st.apply();
+    }
+
+    // Settings apply at once: save and notify the rest of the app at the end of
+    // the frame in which a control changed the draft.
+    if st.dirty {
+        st.apply_now();
+    }
+
+    // ---- overlay layers: search results, tooltip ----
+    {
+        let mut ui = Ctx { c, input: &mut input, theme: &theme, s };
+        if st.search_open() {
+            if let Some(p) = panel_click {
+                ui.input.click = Some(p);
+                ui.input.mouse = p;
+            }
+            st.draw_search_panel(&mut ui);
+            ui.input.click = None;
+        } else {
+            st.search_panel = Rect::new(0.0, 0.0, 0.0, 0.0);
         }
         ui.draw_tooltip();
-        // ---- outer window frame: 1 px hairline on the visible edge ----
-        // Windows 11 rounds it with DWM; Windows 10 keeps the crisp square
-        // frame with the native DWM shadow (no aliased window region).
-        if !zoomed {
-            let full = Rect::new(0.0, 0.0, cw, ch);
-            let col = if theme.dark { Color::new(1.0, 1.0, 1.0, 0.12) } else { Color::new(0.0, 0.0, 0.0, 0.16) };
-            if crate::platform::is_windows_11() {
-                ui.c.stroke_round(full.inset(0.5), (WIN_RADIUS - 0.5) * s, col, 1.0);
-            } else {
-                ui.c.stroke_rect(full.inset(0.5), col, 1.0);
-            }
-        }
     }
+
+    st.search_rect = search_r;
     st.cursor_kind = input.cursor;
     input.finish_frame();
     st.input = input;
+    repaint
 }
 
 unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -2569,80 +2495,17 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_GETMINMAXINFO => {
-            // Maximised window = monitor work area plus the invisible resize
-            // border on every side, so the client rect is exactly the work area
-            // (never over the taskbar).
-            let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
-            let (pl, pt, pr, pb) = frame_insets(hwnd);
-            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            let mut mi = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            if GetMonitorInfoW(mon, &mut mi).as_bool() {
-                let wk = &mi.rcWork;
-                let mo = &mi.rcMonitor;
-                mmi.ptMaxPosition.x = wk.left - mo.left - pl;
-                mmi.ptMaxPosition.y = wk.top - mo.top - pt;
-                mmi.ptMaxSize.x = (wk.right - wk.left) + pl + pr;
-                mmi.ptMaxSize.y = (wk.bottom - wk.top) + pt + pb;
-                mmi.ptMaxTrackSize.x = mmi.ptMaxTrackSize.x.max(mmi.ptMaxSize.x);
-                mmi.ptMaxTrackSize.y = mmi.ptMaxTrackSize.y.max(mmi.ptMaxSize.y);
-            }
-            // Keep the flat layout usable: below this size the history toolbar
-            // and the action bar would overlap.
-            let s = scale_for_window(hwnd).clamp(1.0, 4.0);
-            mmi.ptMinTrackSize.x = (980.0 * s).round() as i32 + pl + pr;
-            mmi.ptMinTrackSize.y = (620.0 * s).round() as i32 + pt + pb;
-            LRESULT(0)
-        }
-        WM_NCCALCSIZE => {
-            // Keep the native frame (and its DWM shadow) on the sides and bottom,
-            // but start the client right under the native top hairline instead
-            // of after the 6 px top glass gap. All four edges then look the same.
-            // A zoomed window keeps the default client (= the work area).
+            // Default maximise behaviour (work area, native frame); only the
+            // minimum size is raised so the history toolbar and the action bar
+            // never overlap.
             let res = DefWindowProcW(hwnd, msg, wparam, lparam);
-            if wparam.0 != 0 && lparam.0 != 0 && !IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
-                let p = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
-                let gap = (frame_insets(hwnd).1 - 1).max(0);
-                p.rgrc[0].top -= gap;
-            }
+            let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+            let s = scale_for_window(hwnd).clamp(1.0, 4.0);
+            let dpi = GetDpiForWindow(hwnd).max(96);
+            let (mw, mh) = outer_size_for_dpi((980.0 * s).round() as i32, (620.0 * s).round() as i32, dpi);
+            mmi.ptMinTrackSize.x = mw;
+            mmi.ptMinTrackSize.y = mh;
             res
-        }
-        WM_NCHITTEST => {
-            // The default proc classifies the invisible resize border and
-            // returns HTCLIENT inside; only the custom title bar is overridden.
-            let default = DefWindowProcW(hwnd, msg, wparam, lparam);
-            if default.0 != HTCLIENT as isize {
-                return default;
-            }
-            let Some(st) = state(hwnd) else { return default };
-            let s = st.s;
-            let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
-            let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
-            let mut pt = windows::Win32::Foundation::POINT { x, y };
-            let _ = ScreenToClient(hwnd, &mut pt);
-            let (cw, _) = client_size(hwnd);
-            let (cx, cy) = (pt.x as f32, pt.y as f32);
-            // The client starts 1 px below the window top: keep the full resize
-            // grip along the top edge and its two corners (just above the
-            // caption buttons, which start at WINBTN_TOP).
-            if !IsZoomed(hwnd).as_bool() && cy < WINBTN_TOP * s {
-                let corner = 12.0 * s;
-                if cx < corner {
-                    LRESULT(HTTOPLEFT as isize)
-                } else if cx > cw as f32 - corner {
-                    LRESULT(HTTOPRIGHT as isize)
-                } else {
-                    LRESULT(HTTOP as isize)
-                }
-            } else if hit_win_button(cx, cy, cw as f32, s).is_some() {
-                default
-            } else if cy < titlebar_h(s) {
-                LRESULT(HTCAPTION as isize)
-            } else {
-                default
-            }
         }
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
@@ -2718,21 +2581,39 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         WM_KEYDOWN => {
             if let Some(st) = state(hwnd) {
                 let vk = wparam.0 as u32;
+                let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
                 if st.capturing.is_some() {
                     st.process_capture_key(vk);
-                } else {
-                    let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                } else if st.focus == Some(Focus::Search) {
                     if vk == VK_ESCAPE.0 as u32 {
-                        if st.focus.is_some() {
-                            st.focus = None;
-                        } else {
-                            let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                        st.focus = None;
+                        st.search_query.clear();
+                        st.search_results.clear();
+                        st.search_sel = 0;
+                        st.search_panel = Rect::new(0.0, 0.0, 0.0, 0.0);
+                    } else if vk == VK_RETURN.0 as u32 {
+                        if !st.search_results.is_empty() {
+                            st.activate_search(st.search_sel);
+                        }
+                    } else if vk == VK_UP.0 as u32 {
+                        st.search_sel = st.search_sel.saturating_sub(1);
+                    } else if vk == VK_DOWN.0 as u32 {
+                        if st.search_sel + 1 < st.search_results.len() {
+                            st.search_sel += 1;
                         }
                     } else if ctrl && vk == b'V' as u32 {
                         st.paste_into_focus();
-                    } else if vk == VK_RETURN.0 as u32 {
-                        st.commit_focus();
                     }
+                } else if vk == VK_ESCAPE.0 as u32 {
+                    if st.focus.is_some() {
+                        st.focus = None;
+                    } else {
+                        let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
+                } else if ctrl && vk == b'V' as u32 {
+                    st.paste_into_focus();
+                } else if vk == VK_RETURN.0 as u32 {
+                    st.commit_focus();
                 }
                 let _ = InvalidateRect(hwnd, None, false);
             }
@@ -2771,7 +2652,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         WM_APP_REFRESH => {
             if let Some(st) = state(hwnd) {
                 st.theme = app::theme();
-                apply_custom_frame(hwnd, st.theme.dark);
+                dark_titlebar(hwnd, st.theme.dark);
                 let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
@@ -2780,11 +2661,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             if let Some(st) = state(hwnd) {
                 let t = Tab::from_index(wparam.0);
                 if st.tab != t {
-                    st.commit_focus();
-                    st.cancel_capture();
-                    st.tab = t;
-                    st.scroll = 0.0;
-                    st.hist_scroll = 0.0;
+                    st.switch_tab(t);
                 }
                 if t == Tab::History {
                     st.hist.reload();
@@ -2802,12 +2679,13 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             }
             LRESULT(0)
         }
-        WM_APP_FRAME_REFRESH => {
-            let _ = RedrawWindow(hwnd, None, None, RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
-            LRESULT(0)
-        }
         WM_CLOSE => {
             if let Some(st) = state(hwnd) {
+                // Commit and apply a field still being edited before closing.
+                st.commit_focus();
+                if st.dirty {
+                    st.apply_now();
+                }
                 st.cancel_capture();
             }
             let _ = DestroyWindow(hwnd);

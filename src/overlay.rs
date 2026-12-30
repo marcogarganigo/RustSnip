@@ -59,14 +59,6 @@ pub enum StartMode {
     LastRegion,
 }
 
-#[derive(Clone, Debug)]
-pub struct AutoRun {
-    pub tasks: Tasks,
-    pub upload_destination: String,
-    pub label: String,
-    pub notify: bool,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToolMode {
     Region,
@@ -190,8 +182,6 @@ enum CtxAction {
     Pin,
     Ocr,
     Qr,
-    Upload,
-    RunAuto,
     Close,
 }
 
@@ -335,7 +325,7 @@ struct ResizeDrag {
 #[derive(Clone, Debug)]
 enum AfterClose {
     Recording { target: crate::recording::RecordTarget, gif: bool },
-    Scrolling { rect: IntRect, tasks: Option<Tasks>, dest: String },
+    Scrolling { rect: IntRect },
     History,
     Settings,
 }
@@ -358,7 +348,6 @@ struct OverlayState {
     vs: IntRect,
     mode: ToolMode,
     stage: Stage,
-    auto: Option<AutoRun>,
     open_scale: f32,
     dim: f32,
     hints: bool,
@@ -547,7 +536,7 @@ pub fn register(icon: HICON) {
     }
 }
 
-pub fn show_overlay(mode: StartMode, auto: Option<AutoRun>) {
+pub fn show_overlay(mode: StartMode) {
     let t0 = std::time::Instant::now();
     // Developer snapshots never touch a live overlay window.
     let snapshot_mode = std::env::var_os("RUSTSNIP_SNAPSHOT_DIR").is_some();
@@ -630,7 +619,6 @@ pub fn show_overlay(mode: StartMode, auto: Option<AutoRun>) {
         vs,
         mode: tm,
         stage,
-        auto,
         open_scale,
         dim: cfg.overlay_dim.clamp(0.0, 0.9),
         hints: cfg.overlay_hints,
@@ -753,7 +741,7 @@ fn lparam_point(lparam: LPARAM) -> Point {
 fn run_after_close(a: AfterClose) {
     match a {
         AfterClose::Recording { target, gif } => crate::recording::start_recording(target, gif),
-        AfterClose::Scrolling { rect, tasks, dest } => crate::scrolling::start_scrolling_with(rect, tasks, dest),
+        AfterClose::Scrolling { rect } => crate::scrolling::start_scrolling(rect),
         AfterClose::History => crate::history::open_history(),
         AfterClose::Settings => crate::settings::open_settings(),
     }
@@ -1673,9 +1661,6 @@ impl OverlayState {
                     v if v == b'S' as u32 => {
                         return self.execute_hit(Hit::Ctx(CtxAction::Save));
                     }
-                    v if v == b'U' as u32 => {
-                        return self.execute_hit(Hit::Ctx(CtxAction::Upload));
-                    }
                     _ => {}
                 }
                 return false;
@@ -1689,9 +1674,6 @@ impl OverlayState {
                 return false;
             }
             if vk == VK_RETURN.0 as u32 {
-                if self.mode == ToolMode::Multi && self.auto.is_some() {
-                    return self.finish_auto_multi();
-                }
                 return self.perform_task("copy");
             }
             if vk == VK_DELETE.0 as u32 || vk == VK_BACK.0 as u32 {
@@ -1830,11 +1812,7 @@ impl OverlayState {
         // Modes that hand the rectangle to a dedicated subsystem finish here.
         match self.mode {
             ToolMode::Scrolling => {
-                let (tasks, dest) = match &self.auto {
-                    Some(a) => (Some(a.tasks), a.upload_destination.clone()),
-                    None => (None, String::new()),
-                };
-                self.after_close = Some(AfterClose::Scrolling { rect: self.virtual_rect(r), tasks, dest });
+                self.after_close = Some(AfterClose::Scrolling { rect: self.virtual_rect(r) });
                 return true;
             }
             ToolMode::RecordMp4 => {
@@ -1888,9 +1866,6 @@ impl OverlayState {
         self.filter_patches.clear();
         self.filters_dirty = true;
         self.tool = AnnotTool::Pointer;
-        if self.auto.is_some() && self.mode != ToolMode::Multi {
-            return self.finish_auto_single();
-        }
         false
     }
 
@@ -2124,8 +2099,6 @@ impl OverlayState {
             CtxAction::Pin => self.perform_task("pin"),
             CtxAction::Ocr => self.perform_task("ocr"),
             CtxAction::Qr => self.perform_task("qr"),
-            CtxAction::Upload => self.perform_task("upload"),
-            CtxAction::RunAuto => self.finish_auto_multi(),
             CtxAction::Close => true,
         }
     }
@@ -2242,14 +2215,6 @@ impl OverlayState {
                 qr_scan: true,
                 ..Default::default()
             },
-            "upload" => Tasks {
-                copy_image: false,
-                save_file: cfg.auto_save_after_copy,
-                upload: true,
-                copy_url: true,
-                notify: true,
-                ..Default::default()
-            },
             _ => Tasks {
                 copy_image: false,
                 save_file: false,
@@ -2258,34 +2223,7 @@ impl OverlayState {
             },
         };
         let source = self.source_label();
-        app::finish_image_tasks(img, &tasks, "", source);
-        true
-    }
-
-    unsafe fn finish_auto_single(&mut self) -> bool {
-        let img = match self.build_single_image() {
-            Ok(i) => i,
-            Err(e) => {
-                crate::toast::show("Capture failed", &e, crate::toast::ToastKind::Error);
-                return true;
-            }
-        };
-        self.remember_last_region();
-        let Some(auto) = self.auto.clone() else { return true };
-        app::finish_image_tasks(img, &auto.tasks, &auto.upload_destination, self.source_label());
-        true
-    }
-
-    unsafe fn finish_auto_multi(&mut self) -> bool {
-        let img = match self.build_multi_image() {
-            Ok(i) => i,
-            Err(e) => {
-                crate::toast::show("Capture failed", &e, crate::toast::ToastKind::Error);
-                return true;
-            }
-        };
-        let Some(auto) = self.auto.clone() else { return true };
-        app::finish_image_tasks(img, &auto.tasks, &auto.upload_destination, "multi-region");
+        app::finish_image_tasks(img, &tasks, source);
         true
     }
 
@@ -2343,7 +2281,7 @@ impl OverlayState {
         if self.stage == Stage::Selecting || self.stage == Stage::Utility {
             self.build_top_layout(&mut out);
         }
-        if self.stage == Stage::Selected && (self.auto.is_none() || self.mode == ToolMode::Multi) {
+        if self.stage == Stage::Selected {
             self.build_context_layout(&mut out);
         }
         out
@@ -2409,18 +2347,12 @@ impl OverlayState {
         let mut label_w = 0.0f32;
         if multi {
             label_w = 86.0 * s;
-            if self.auto.is_some() {
-                defs.push(Def { hit: Hit::Ctx(CtxAction::RunAuto), sep: false });
-                defs.push(Def { hit: Hit::Ctx(CtxAction::Close), sep: false });
-            } else {
-                defs.push(Def { hit: Hit::Ctx(CtxAction::Copy), sep: false });
-                defs.push(Def { hit: Hit::Ctx(CtxAction::Save), sep: false });
-                defs.push(Def { hit: Hit::Ctx(CtxAction::Pin), sep: false });
-                defs.push(Def { hit: Hit::Ctx(CtxAction::Ocr), sep: false });
-                defs.push(Def { hit: Hit::Ctx(CtxAction::Qr), sep: false });
-                defs.push(Def { hit: Hit::Ctx(CtxAction::Upload), sep: true });
-                defs.push(Def { hit: Hit::Ctx(CtxAction::Close), sep: false });
-            }
+            defs.push(Def { hit: Hit::Ctx(CtxAction::Copy), sep: false });
+            defs.push(Def { hit: Hit::Ctx(CtxAction::Save), sep: false });
+            defs.push(Def { hit: Hit::Ctx(CtxAction::Pin), sep: false });
+            defs.push(Def { hit: Hit::Ctx(CtxAction::Ocr), sep: false });
+            defs.push(Def { hit: Hit::Ctx(CtxAction::Qr), sep: false });
+            defs.push(Def { hit: Hit::Ctx(CtxAction::Close), sep: false });
         } else if allow_annot {
             defs.push(Def { hit: Hit::Ctx(CtxAction::Tool(AnnotTool::Pointer)), sep: false });
             let shape_tools = [
@@ -2448,7 +2380,6 @@ impl OverlayState {
             defs.push(Def { hit: Hit::Ctx(CtxAction::Pin), sep: false });
             defs.push(Def { hit: Hit::Ctx(CtxAction::Ocr), sep: false });
             defs.push(Def { hit: Hit::Ctx(CtxAction::Qr), sep: false });
-            defs.push(Def { hit: Hit::Ctx(CtxAction::Upload), sep: true });
             defs.push(Def { hit: Hit::Ctx(CtxAction::Close), sep: false });
         }
         if defs.is_empty() {
@@ -2597,11 +2528,6 @@ impl OverlayState {
                 CtxAction::Pin => "Pin to screen".to_string(),
                 CtxAction::Ocr => "Extract text (OCR)".to_string(),
                 CtxAction::Qr => "Scan QR code".to_string(),
-                CtxAction::Upload => "Upload  (Ctrl+U)".to_string(),
-                CtxAction::RunAuto => {
-                    let name = self.auto.as_ref().map(|a| a.label.clone()).unwrap_or_else(|| "workflow".to_string());
-                    format!("Run {name}  (Enter)")
-                }
                 CtxAction::Close => {
                     if self.mode == ToolMode::Multi {
                         "Close  (Esc)".to_string()
@@ -2669,8 +2595,6 @@ fn hit_icon(hit: Hit) -> Icon {
         Hit::Ctx(CtxAction::Pin) => Icon::Pin,
         Hit::Ctx(CtxAction::Ocr) => Icon::Ocr,
         Hit::Ctx(CtxAction::Qr) => Icon::Qr,
-        Hit::Ctx(CtxAction::Upload) => Icon::Upload,
-        Hit::Ctx(CtxAction::RunAuto) => Icon::Check,
         Hit::Ctx(CtxAction::Close) => Icon::Close,
         _ => Icon::Pointer,
     }
@@ -2992,9 +2916,6 @@ fn hint_for_mode(mode: ToolMode) -> &'static str {
 fn selected_hint(st: &OverlayState) -> &'static str {
     if st.text_edit.is_some() {
         return "Enter adds text  ·  Esc cancels";
-    }
-    if st.mode == ToolMode::Multi && st.auto.is_some() {
-        return "Enter runs the workflow  ·  Ctrl+S saves  ·  Esc cancels";
     }
     if st.mode == ToolMode::Fullscreen {
         "Enter copies  ·  Ctrl+S saves  ·  Esc closes"
@@ -3360,7 +3281,7 @@ fn render_main(c: &mut Canvas, st: &OverlayState, layout: &BarLayout, vs_w: f32,
         let enabled = st.hit_enabled(it.hit);
         let is_hovered = enabled && hovered == Some(it.hit);
         let active = matches!(a, CtxAction::Tool(t) if t == st.tool) && enabled;
-        let accent_btn = matches!(a, CtxAction::Copy | CtxAction::RunAuto);
+        let accent_btn = matches!(a, CtxAction::Copy);
         let is_close = matches!(a, CtxAction::Close);
         draw_bar_button(
             c,
@@ -3699,7 +3620,7 @@ fn snapshot_frame(vs: IntRect) -> CaptureFrame {
         // Sidebar
         c.fill_round(Rect::new(win.x + 16.0, win.y + 64.0, 210.0, win.h - 80.0), 12.0, Color::hex(0xEEF2F7, 1.0));
         c.text("Workspace", Rect::new(win.x + 34.0, win.y + 82.0, 170.0, 22.0), 12.0, W_SEMIBOLD, Color::hex(0x64748B, 1.0), TAlign::Left, TVAlign::Middle, false);
-        for (i, label) in ["Overview", "Screenshots", "Recordings", "Uploads", "Workflows", "Settings"].iter().enumerate() {
+        for (i, label) in ["Overview", "Screenshots", "Recordings", "History", "Tools", "Settings"].iter().enumerate() {
             let y = win.y + 116.0 + i as f32 * 40.0;
             if i == 1 {
                 c.fill_round(Rect::new(win.x + 26.0, y - 4.0, 190.0, 34.0), 8.0, Color::hex(0xFFFFFF, 1.0));

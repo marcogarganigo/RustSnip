@@ -139,48 +139,11 @@ impl HotkeysConfig {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum UploadKind {
-    Folder { folder: String },
-    Imgur { client_id: String },
-    Http {
-        url: String,
-        method: String,
-        field: String,
-        headers: Vec<(String, String)>,
-        response_path: String,
-        response_header: String,
-    },
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
-pub struct UploadDestination {
-    pub id: String,
-    pub name: String,
-    pub enabled: bool,
-    pub kind: UploadKind,
-}
-
-impl Default for UploadDestination {
-    fn default() -> Self {
-        Self {
-            id: "local".into(),
-            name: "Local / network folder".into(),
-            enabled: true,
-            kind: UploadKind::Folder { folder: String::new() },
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Tasks {
     pub copy_image: bool,
     pub save_file: bool,
-    pub upload: bool,
-    pub copy_url: bool,
     pub pin: bool,
     pub ocr: bool,
     pub qr_scan: bool,
@@ -190,71 +153,7 @@ pub struct Tasks {
 impl Default for Tasks {
     fn default() -> Self {
         // Copy-first: Enter copies the capture, saving is opt-in.
-        Self { copy_image: true, save_file: false, upload: false, copy_url: false, pin: false, ocr: false, qr_scan: false, notify: true }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkflowMode {
-    Region,
-    Window,
-    Monitor,
-    Fullscreen,
-    Freeform,
-    MultiRegion,
-    Scrolling,
-    LastRegion,
-}
-
-impl WorkflowMode {
-    pub fn label(&self) -> &'static str {
-        match self {
-            WorkflowMode::Region => "Region",
-            WorkflowMode::Window => "Window",
-            WorkflowMode::Monitor => "Monitor",
-            WorkflowMode::Fullscreen => "Fullscreen",
-            WorkflowMode::Freeform => "Freeform",
-            WorkflowMode::MultiRegion => "Multi-region",
-            WorkflowMode::Scrolling => "Scrolling",
-            WorkflowMode::LastRegion => "Last region",
-        }
-    }
-    pub const ALL: [WorkflowMode; 8] = [
-        WorkflowMode::Region,
-        WorkflowMode::Window,
-        WorkflowMode::Monitor,
-        WorkflowMode::Fullscreen,
-        WorkflowMode::Freeform,
-        WorkflowMode::MultiRegion,
-        WorkflowMode::Scrolling,
-        WorkflowMode::LastRegion,
-    ];
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct Workflow {
-    pub id: String,
-    pub name: String,
-    pub hotkey: String,
-    pub mode: WorkflowMode,
-    pub delay_ms: u32,
-    pub tasks: Tasks,
-    pub upload_destination: String,
-}
-
-impl Default for Workflow {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            name: "New workflow".into(),
-            hotkey: String::new(),
-            mode: WorkflowMode::Region,
-            delay_ms: 0,
-            tasks: Tasks::default(),
-            upload_destination: String::new(),
-        }
+        Self { copy_image: true, save_file: false, pin: false, ocr: false, qr_scan: false, notify: true }
     }
 }
 
@@ -278,10 +177,7 @@ pub struct Config {
     pub annot_width: u8,
     pub recording: RecorderConfig,
     pub hotkeys: HotkeysConfig,
-    pub uploads: Vec<UploadDestination>,
-    pub default_upload: String,
     pub quick_tasks: Tasks,
-    pub workflows: Vec<Workflow>,
     pub last_region: Option<IntRect>,
     pub recent_colors: Vec<String>,
     pub history_limit: u32,
@@ -310,29 +206,7 @@ impl Default for Config {
             annot_width: 1,
             recording: RecorderConfig::default(),
             hotkeys: HotkeysConfig::default(),
-            uploads: vec![UploadDestination::default()],
-            default_upload: "local".into(),
             quick_tasks: Tasks::default(),
-            workflows: vec![
-                Workflow {
-                    id: "wf-fullscreen".into(),
-                    name: "Fullscreen → copy".into(),
-                    hotkey: String::new(),
-                    mode: WorkflowMode::Fullscreen,
-                    delay_ms: 0,
-                    tasks: Tasks { copy_image: true, save_file: false, notify: true, ..Tasks::default() },
-                    upload_destination: String::new(),
-                },
-                Workflow {
-                    id: "wf-upload".into(),
-                    name: "Region → upload".into(),
-                    hotkey: String::new(),
-                    mode: WorkflowMode::Region,
-                    delay_ms: 0,
-                    tasks: Tasks { copy_image: false, save_file: false, upload: true, copy_url: true, notify: true, ..Tasks::default() },
-                    upload_destination: String::new(),
-                },
-            ],
             last_region: None,
             recent_colors: Vec::new(),
             history_limit: 500,
@@ -361,13 +235,6 @@ impl Config {
                         cfg.auto_save_after_copy = false;
                         cfg.auto_copy_after_save = false;
                         cfg.quick_tasks.save_file = false;
-                        for wf in cfg.workflows.iter_mut() {
-                            let old_default_name = wf.name == "Fullscreen → copy + save";
-                            if old_default_name || (wf.mode == WorkflowMode::Fullscreen && wf.tasks.save_file && wf.name.starts_with("Fullscreen")) {
-                                wf.name = "Fullscreen → copy".into();
-                                wf.tasks.save_file = false;
-                            }
-                        }
                         cfg.version = 3;
                     }
                     cfg.sanitize();
@@ -420,34 +287,8 @@ impl Config {
             .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { c })
             .collect();
         self.file_name_pattern = cleaned;
-        if self.uploads.is_empty() {
-            self.uploads.push(UploadDestination::default());
-        }
-        let mut seen = std::collections::HashSet::new();
-        for (i, u) in self.uploads.iter_mut().enumerate() {
-            if u.id.trim().is_empty() || !seen.insert(u.id.clone()) {
-                u.id = format!("destination-{}", i + 1);
-                seen.insert(u.id.clone());
-            }
-            if u.name.trim().is_empty() {
-                u.name = format!("Destination {}", i + 1);
-            }
-        }
-        if !self.uploads.iter().any(|u| u.id == self.default_upload && u.enabled) {
-            self.default_upload = self.uploads.iter().find(|u| u.enabled).map(|u| u.id.clone()).unwrap_or_default();
-        }
-        for w in self.workflows.iter_mut() {
-            if w.name.trim().is_empty() {
-                w.name = "Workflow".into();
-            }
-            w.delay_ms = w.delay_ms.min(60_000);
-        }
         self.recent_colors.truncate(12);
         self.history_limit = self.history_limit.clamp(20, 100_000);
-    }
-
-    pub fn default_upload_destination(&self) -> Option<&UploadDestination> {
-        self.uploads.iter().find(|u| u.id == self.default_upload && u.enabled).or_else(|| self.uploads.iter().find(|u| u.enabled))
     }
 }
 
@@ -458,7 +299,6 @@ pub struct Paths {
     pub config_file: PathBuf,
     pub db_file: PathBuf,
     pub captures_dir: PathBuf,
-    pub uploads_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub log_file: PathBuf,
     pub exe_dir: PathBuf,
@@ -503,7 +343,6 @@ impl Paths {
             portable,
             config_file: data_dir.join("config.json"),
             db_file: data_dir.join("history.db"),
-            uploads_dir: data_dir.join("Uploads"),
             cache_dir: data_dir.join("Cache"),
             log_file: data_dir.join("rustsnip.log"),
             captures_dir,
@@ -515,7 +354,6 @@ impl Paths {
     pub fn ensure_dirs(&self) {
         let _ = fs::create_dir_all(&self.data_dir);
         let _ = fs::create_dir_all(&self.cache_dir);
-        let _ = fs::create_dir_all(&self.uploads_dir);
     }
 
     pub fn effective_save_dir(&self, cfg: &Config) -> PathBuf {
@@ -588,7 +426,6 @@ mod tests {
         let json = serde_json::to_string(&cfg).unwrap();
         let back: Config = serde_json::from_str(&json).unwrap();
         assert_eq!(cfg, back);
-        assert!(cfg.default_upload_destination().is_some());
     }
 
     #[test]
@@ -600,6 +437,14 @@ mod tests {
         cfg.sanitize();
         assert_eq!(cfg.image_quality, 100);
         assert!(!cfg.hotkeys.region.is_empty());
+    }
+
+    #[test]
+    fn old_config_with_removed_fields_still_loads() {
+        let old = r#"{"version":3,"uploads":[{"id":"local"}],"workflows":[{"id":"wf"}],"default_upload":"local","quick_tasks":{"copy_image":true,"save_file":false,"upload":true,"copy_url":true,"notify":true}}"#;
+        let cfg: Config = serde_json::from_str(old).unwrap();
+        assert!(cfg.quick_tasks.copy_image);
+        assert!(!cfg.quick_tasks.save_file);
     }
 
     #[test]
@@ -616,9 +461,6 @@ mod tests {
         assert!(!cfg.quick_tasks.save_file);
         assert!(!cfg.auto_save_after_copy);
         assert!(!cfg.auto_copy_after_save);
-        assert_eq!(cfg.workflows[0].name, "Fullscreen → copy");
-        assert!(cfg.workflows[0].tasks.copy_image);
-        assert!(!cfg.workflows[0].tasks.save_file);
         assert_eq!(cfg.version, 3);
     }
 
@@ -629,8 +471,6 @@ mod tests {
         old.auto_save_after_copy = true;
         old.auto_copy_after_save = true;
         old.quick_tasks.save_file = true;
-        old.workflows[0].name = "Fullscreen → copy + save".into();
-        old.workflows[0].tasks.save_file = true;
         let tmp = std::env::temp_dir().join(format!("qc_cfg_mig_{}.json", std::process::id()));
         let _ = std::fs::remove_file(&tmp);
         std::fs::write(&tmp, serde_json::to_string(&old).unwrap()).unwrap();
@@ -640,10 +480,7 @@ mod tests {
         assert!(!cfg.auto_save_after_copy);
         assert!(!cfg.auto_copy_after_save);
         assert!(!cfg.quick_tasks.save_file);
-        assert_eq!(cfg.workflows[0].name, "Fullscreen → copy");
-        assert!(cfg.workflows[0].tasks.copy_image);
-        assert!(!cfg.workflows[0].tasks.save_file);
-        assert!(cfg.workflows[1].tasks.upload);
+        assert!(cfg.quick_tasks.copy_image);
         // Once migrated (v3), an explicit user choice is kept on the next load.
         let mut custom = cfg.clone();
         custom.auto_save_after_copy = true;
@@ -651,15 +488,5 @@ mod tests {
         let (again, _) = Config::load(&tmp);
         let _ = std::fs::remove_file(&tmp);
         assert!(again.auto_save_after_copy);
-    }
-
-    #[test]
-    fn duplicate_workflow_destination_ids_are_repaired() {
-        let mut cfg = Config::default();
-        cfg.uploads = vec![UploadDestination::default(), UploadDestination::default()];
-        cfg.default_upload = "missing".into();
-        cfg.sanitize();
-        assert_ne!(cfg.uploads[0].id, cfg.uploads[1].id);
-        assert_eq!(cfg.default_upload, cfg.uploads[0].id);
     }
 }

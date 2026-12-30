@@ -1,0 +1,64 @@
+{
+  "items": [
+    {
+      "type": "file",
+      "ctime": 1798646400000,
+      "path": "Dashboard.md",
+      "title": "Dashboard"
+    },
+    {
+      "type": "file",
+      "ctime": 1798646400001,
+      "path": "Planning/Tasks.base",
+      "title": "Tasks board"
+    },
+    {
+      "type": "file",
+      "ctime": 1798646400002,
+      "path": "Features/Features.base",
+      "title": "Features"
+    },
+    {
+      "type": "file",
+      "ctime": 1798646400003,
+      "path": "Decisions/Decisions.base",
+      "title": "Decisions"
+    },
+    {
+      "type": "file",
+      "ctime": 1798646400004,
+      "path": "Bugs/Bugs.base",
+      "title": "Bugs"
+    },
+    {
+      "type": "file",
+      "ctime": 1798646400005,
+      "path": "Project/Roadmap.md",
+      "title": "Roadmap"
+    },
+    {
+      "type": "file",
+      "ctime": 1798646400006,
+      "path": "Architecture/Architecture.md",
+      "title": "Architecture"
+    },
+    {
+      "type": "file",
+      "ctime": 1798646400007,
+      "path": "BENCHMARK.md",
+      "title": "Benchmark"
+    },
+    {
+      "type": "file",
+      "ctime": 1798646400008,
+      "path": "AI/Agent-Workflow.md",
+      "title": "Agent workflow"
+    },
+    {
+      "type": "search",
+      "ctime": 1798646400009,
+      "title": "Open tasks",
+      "query": "path:Planning/Tasks type:task"
+    }
+  ]
+}

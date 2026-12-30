@@ -1,0 +1,31 @@
+filters:
+  and:
+    - note.type == "feature"
+    - file.inFolder("Features")
+properties:
+  note.status:
+    displayName: Status
+  note.area:
+    displayName: Area
+views:
+  - type: table
+    name: Summary
+    order:
+      - file.name
+      - status
+      - area
+    sort:
+      - property: area
+        direction: ASC
+      - property: file.name
+        direction: ASC
+    columnSize:
+      file.name: 320
+      note.status: 100
+      note.area: 140
+  - type: cards
+    name: Cards
+    order:
+      - file.name
+      - status
+      - area

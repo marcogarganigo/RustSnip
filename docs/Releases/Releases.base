@@ -1,0 +1,27 @@
+filters:
+  and:
+    - note.type == "release"
+    - file.inFolder("Releases")
+properties:
+  note.version:
+    displayName: Version
+  note.date:
+    displayName: Date
+views:
+  - type: table
+    name: Releases
+    order:
+      - file.name
+      - version
+      - status
+      - date
+    sort:
+      - property: file.name
+        direction: ASC
+      - property: date
+        direction: DESC
+    columnSize:
+      file.name: 260
+      note.version: 110
+      note.status: 110
+      note.date: 110

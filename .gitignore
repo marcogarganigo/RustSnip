@@ -23,3 +23,22 @@ rustsnip.portable
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Obsidian vault (docs/): publish only the shared vault settings.
+# Everything else Obsidian writes per user stays local: workspace*.json (open tabs and
+# layout), cache/, plugins/ (third-party code and data), themes/, hotkeys.json,
+# graph.json and any other per-user state.
+/docs/.obsidian/*
+!/docs/.obsidian/app.json
+!/docs/.obsidian/appearance.json
+!/docs/.obsidian/bookmarks.json
+!/docs/.obsidian/community-plugins.json
+!/docs/.obsidian/core-plugins.json
+!/docs/.obsidian/templates.json
+!/docs/.obsidian/types.json
+!/docs/.obsidian/snippets/
+
+# Obsidian vault: local trash and untitled scratch notes (not renamed yet)
+/docs/.trash/
+/docs/**/Senza nome*
+/docs/**/Untitled*

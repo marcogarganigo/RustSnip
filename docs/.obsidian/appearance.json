@@ -1,0 +1,10 @@
+{
+  "theme": "obsidian",
+  "accentColor": "#ee8a52",
+  "cssTheme": "",
+  "enabledCssSnippets": [
+    "rustsnip-vault"
+  ],
+  "baseFontSize": 16,
+  "showRibbon": true
+}

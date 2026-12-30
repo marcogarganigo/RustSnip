@@ -42,7 +42,6 @@ pub enum Icon {
     Copy,
     Save,
     Pin,
-    Upload,
     Trash,
     Folder,
     Open,
@@ -71,7 +70,6 @@ pub enum Icon {
     Resize,
     Info,
     Warning,
-    Workflow,
     Pointer,
     Coffee,
     Heart,
@@ -110,15 +108,15 @@ pub fn draw_icon(c: &mut Canvas, icon: Icon, rect: Rect, color: Color, weight: f
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 72] = [
+    const ALL: [Icon; 70] = [
         Icon::Region, Icon::Freeform, Icon::MultiRegion, Icon::Window, Icon::Monitor, Icon::Fullscreen, Icon::Scroll,
         Icon::Record, Icon::Gif, Icon::Clock, Icon::Ocr, Icon::Qr, Icon::ColorPicker, Icon::Ruler, Icon::Settings,
         Icon::Close, Icon::More, Icon::Arrow, Icon::Rectangle, Icon::Ellipse, Icon::Pen, Icon::Highlighter, Icon::Text,
         Icon::Step, Icon::Blur, Icon::Pixelate, Icon::Redact, Icon::Undo, Icon::Redo, Icon::Copy, Icon::Save, Icon::Pin,
-        Icon::Upload, Icon::Trash, Icon::Folder, Icon::Open, Icon::Check, Icon::Play, Icon::Pause, Icon::Stop, Icon::Mic,
+        Icon::Trash, Icon::Folder, Icon::Open, Icon::Check, Icon::Play, Icon::Pause, Icon::Stop, Icon::Mic,
         Icon::Speaker, Icon::Plus, Icon::Minus, Icon::ChevronLeft, Icon::ChevronRight, Icon::ChevronDown, Icon::ChevronUp,
         Icon::Search, Icon::History, Icon::Image, Icon::Video, Icon::Crop, Icon::RotateLeft, Icon::RotateRight, Icon::FlipH,
-        Icon::FlipV, Icon::Wand, Icon::Resize, Icon::Info, Icon::Warning, Icon::Workflow, Icon::Pointer,
+        Icon::FlipV, Icon::Wand, Icon::Resize, Icon::Info, Icon::Warning, Icon::Pointer,
         Icon::Coffee, Icon::Heart, Icon::ExternalLink, Icon::Download, Icon::FolderOpen, Icon::GitHub,
         Icon::LayoutGrid, Icon::RefreshCw, Icon::FileText,
     ];

@@ -1,0 +1,46 @@
+filters:
+  and:
+    - note.type == "bug"
+    - file.inFolder("Bugs")
+properties:
+  note.status:
+    displayName: Status
+  note.severity:
+    displayName: Severity
+  note.priority:
+    displayName: Priority
+  note.area:
+    displayName: Area
+views:
+  - type: table
+    name: Open
+    filters:
+      and:
+        - note.status == "open"
+    order:
+      - file.name
+      - severity
+      - priority
+      - area
+      - updated
+    sort:
+      - property: priority
+        direction: ASC
+    columnSize:
+      file.name: 360
+      note.severity: 100
+      note.priority: 90
+      note.area: 120
+      note.updated: 110
+  - type: table
+    name: All bugs
+    order:
+      - file.name
+      - status
+      - severity
+      - priority
+      - area
+      - updated
+    sort:
+      - property: file.name
+        direction: ASC

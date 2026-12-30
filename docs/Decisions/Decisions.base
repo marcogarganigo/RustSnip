@@ -1,0 +1,42 @@
+filters:
+  and:
+    - 'note.type == "decision"'
+    - 'file.inFolder("Decisions")'
+
+properties:
+  note.status:
+    displayName: Status
+  note.area:
+    displayName: Area
+  note.decided:
+    displayName: Decided
+
+views:
+  - type: table
+    name: Recent
+    order:
+      - file.name
+      - status
+      - area
+      - decided
+    sort:
+      - property: decided
+        direction: DESC
+      - property: file.name
+        direction: DESC
+    limit: 6
+    columnSize:
+      file.name: 430
+      note.status: 100
+      note.area: 130
+      note.decided: 110
+  - type: table
+    name: All decisions
+    order:
+      - file.name
+      - status
+      - area
+      - decided
+    sort:
+      - property: file.name
+        direction: ASC

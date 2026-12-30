@@ -1,0 +1,9 @@
+# Docs and Obsidian vault: keep LF line endings on every platform
+*.md text eol=lf
+*.base text eol=lf
+*.canvas text eol=lf
+docs/.obsidian/** text eol=lf
+
+# Binary assets (screenshots, icons, banner)
+*.png binary
+*.ico binary

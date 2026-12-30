@@ -1,16 +1,15 @@
-//! Application lifetime, tray integration, global hotkeys, workflows and
-//! dispatch of background completion messages.
+//! Application lifetime, tray integration, global hotkeys and dispatch of
+//! background completion messages.
 
-use crate::config::{Config, Paths, Tasks, WorkflowMode};
+use crate::config::{Config, Paths, Tasks};
 use crate::hotkeys::{self, HookEntry};
-use crate::overlay::{self, AutoRun, StartMode};
+use crate::overlay::{self, StartMode};
 use crate::pipeline::{
-    self, MediaDone, MediaKind, OcrDone, QrDone, SaveDone, UploadDone, WM_HISTORY_CHANGED, WM_MEDIA_DONE, WM_OCR_DONE, WM_QR_DONE, WM_SAVE_DONE,
-    WM_UPLOAD_DONE,
+    self, MediaDone, MediaKind, OcrDone, QrDone, SaveDone, WM_HISTORY_CHANGED, WM_MEDIA_DONE, WM_OCR_DONE, WM_QR_DONE, WM_SAVE_DONE,
 };
 use crate::platform::*;
 use crate::theme::Theme;
-use crate::util::{wide, IntRect};
+use crate::util::wide;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -23,7 +22,6 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const WM_APP_TRAY: u32 = WM_APP_BASE + 1;
 const WM_APP_SAVE_DONE: u32 = WM_SAVE_DONE;
-const WM_APP_UPLOAD_DONE: u32 = WM_UPLOAD_DONE;
 const WM_APP_OCR_DONE: u32 = WM_OCR_DONE;
 const WM_APP_QR_DONE: u32 = WM_QR_DONE;
 const WM_APP_MEDIA_DONE: u32 = WM_MEDIA_DONE;
@@ -47,7 +45,6 @@ pub const CMD_REC_MP4: usize = 110;
 pub const CMD_REC_GIF: usize = 111;
 pub const CMD_OCR: usize = 112;
 pub const CMD_QR_SCAN: usize = 113;
-pub const CMD_QR_GEN: usize = 114;
 pub const CMD_COLOR: usize = 115;
 pub const CMD_RULER: usize = 116;
 pub const CMD_IMAGE_TOOLS: usize = 117;
@@ -56,12 +53,10 @@ pub const CMD_HISTORY: usize = 119;
 pub const CMD_SETTINGS: usize = 120;
 pub const CMD_OPEN_FOLDER: usize = 121;
 pub const CMD_EXIT: usize = 122;
-pub const CMD_WORKFLOW_BASE: usize = 500;
 
 #[derive(Clone, Debug)]
 struct PendingCapture {
     mode: StartMode,
-    auto: Option<AutoRun>,
 }
 
 pub struct Shared {
@@ -92,7 +87,6 @@ pub enum HotkeyAction {
     Ocr,
     QrScan,
     History,
-    Workflow(usize),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -347,7 +341,6 @@ fn show_tray_menu(hwnd: HWND) {
         let Ok(tools) = CreatePopupMenu() else { return };
         menu_add(tools, CMD_OCR, &format!("Extract text (OCR){}", hotkey_hint(&cfg.hotkeys.ocr)), true);
         menu_add(tools, CMD_QR_SCAN, &format!("Scan QR code from screen{}", hotkey_hint(&cfg.hotkeys.qr_scan)), true);
-        menu_add(tools, CMD_QR_GEN, "Generate QR code…", true);
         menu_add(tools, CMD_COLOR, &format!("Color picker{}", hotkey_hint(&cfg.hotkeys.color_picker)), true);
         menu_add(tools, CMD_RULER, "Screen ruler", true);
         let _ = AppendMenuW(tools, MF_SEPARATOR, 0, PCWSTR::null());
@@ -355,14 +348,6 @@ fn show_tray_menu(hwnd: HWND) {
         menu_add(tools, CMD_VIDEO_TOOLS, "Video tools…", true);
         let tools_w = wide("Tools");
         let _ = AppendMenuW(menu, MF_POPUP, tools.0 as usize, PCWSTR(tools_w.as_ptr()));
-        if !cfg.workflows.is_empty() {
-            let Ok(wf) = CreatePopupMenu() else { return };
-            for (i, w) in cfg.workflows.iter().enumerate() {
-                menu_add(wf, CMD_WORKFLOW_BASE + i, &format!("{}{}", w.name, hotkey_hint(&w.hotkey)), true);
-            }
-            let wf_w = wide("Workflows");
-            let _ = AppendMenuW(menu, MF_POPUP, wf.0 as usize, PCWSTR(wf_w.as_ptr()));
-        }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         menu_add(menu, CMD_OPEN_FOLDER, "Open captures folder", true);
         menu_add(menu, CMD_EXIT, "Exit RustSnip", true);
@@ -393,7 +378,6 @@ fn hotkey_for_action(action: &HotkeyAction, cfg: &Config) -> String {
         HotkeyAction::Ocr => cfg.hotkeys.ocr.clone(),
         HotkeyAction::QrScan => cfg.hotkeys.qr_scan.clone(),
         HotkeyAction::History => cfg.hotkeys.history.clone(),
-        HotkeyAction::Workflow(i) => cfg.workflows.get(*i).map(|w| w.hotkey.clone()).unwrap_or_default(),
     }
 }
 
@@ -424,7 +408,7 @@ pub fn register_all_hotkeys() {
         // Win+Shift+S takeover depends on Print Screen staying with RustSnip.
         let _ = crate::platform::set_print_screen_opens_windows_tool(false);
     }
-    let mut actions: Vec<HotkeyAction> = vec![
+    let actions: Vec<HotkeyAction> = vec![
         HotkeyAction::Region,
         HotkeyAction::Window,
         HotkeyAction::Fullscreen,
@@ -437,11 +421,6 @@ pub fn register_all_hotkeys() {
         HotkeyAction::QrScan,
         HotkeyAction::History,
     ];
-    for (i, w) in cfg.workflows.iter().enumerate() {
-        if !w.hotkey.trim().is_empty() {
-            actions.push(HotkeyAction::Workflow(i));
-        }
-    }
     let mut next_id = 1i32;
     let mut map = action_map();
     let mut hook_entries: Vec<HookEntry> = Vec::new();
@@ -495,7 +474,7 @@ pub fn register_all_hotkeys() {
     *status_lock() = status;
 }
 
-fn action_label(action: &HotkeyAction, cfg: &Config) -> String {
+fn action_label(action: &HotkeyAction, _cfg: &Config) -> String {
     match action {
         HotkeyAction::Region => "Region capture".into(),
         HotkeyAction::Window => "Window capture".into(),
@@ -508,7 +487,6 @@ fn action_label(action: &HotkeyAction, cfg: &Config) -> String {
         HotkeyAction::Ocr => "OCR from region".into(),
         HotkeyAction::QrScan => "Scan QR from region".into(),
         HotkeyAction::History => "Capture history".into(),
-        HotkeyAction::Workflow(i) => format!("Workflow `{}`", cfg.workflows.get(*i).map(|w| w.name.as_str()).unwrap_or("?")),
     }
 }
 
@@ -529,30 +507,25 @@ pub fn resume_hotkeys_after_capture() {
 // ---- actions and commands -------------------------------------------------
 
 pub fn handle_menu_command(id: usize) {
-    if id >= CMD_WORKFLOW_BASE {
-        run_workflow(id - CMD_WORKFLOW_BASE);
-        return;
-    }
     match id {
-        CMD_REGION => schedule_capture(StartMode::Region, None, 0),
-        CMD_WINDOW => schedule_capture(StartMode::Window, None, 0),
-        CMD_MONITOR => schedule_capture(StartMode::Monitor, None, 0),
-        CMD_FULLSCREEN => schedule_capture(StartMode::Fullscreen, None, 0),
-        CMD_FREEFORM => schedule_capture(StartMode::Freeform, None, 0),
-        CMD_MULTI => schedule_capture(StartMode::Multi, None, 0),
-        CMD_SCROLL => schedule_capture(StartMode::Scrolling, None, 0),
-        CMD_LAST_REGION => schedule_capture(StartMode::LastRegion, None, 0),
+        CMD_REGION => schedule_capture(StartMode::Region, 0),
+        CMD_WINDOW => schedule_capture(StartMode::Window, 0),
+        CMD_MONITOR => schedule_capture(StartMode::Monitor, 0),
+        CMD_FULLSCREEN => schedule_capture(StartMode::Fullscreen, 0),
+        CMD_FREEFORM => schedule_capture(StartMode::Freeform, 0),
+        CMD_MULTI => schedule_capture(StartMode::Multi, 0),
+        CMD_SCROLL => schedule_capture(StartMode::Scrolling, 0),
+        CMD_LAST_REGION => schedule_capture(StartMode::LastRegion, 0),
         CMD_DELAYED => {
             let d = cfg().capture_delay_ms.max(500);
-            schedule_capture(StartMode::Region, None, d)
+            schedule_capture(StartMode::Region, d)
         }
-        CMD_REC_MP4 => schedule_capture(StartMode::RecordMp4, None, 0),
-        CMD_REC_GIF => schedule_capture(StartMode::RecordGif, None, 0),
-        CMD_OCR => schedule_capture(StartMode::Ocr, None, 0),
-        CMD_QR_SCAN => schedule_capture(StartMode::QrScan, None, 0),
-        CMD_QR_GEN => crate::qr_ui::open_qr_generator(),
-        CMD_COLOR => schedule_capture(StartMode::ColorPicker, None, 0),
-        CMD_RULER => schedule_capture(StartMode::Ruler, None, 0),
+        CMD_REC_MP4 => schedule_capture(StartMode::RecordMp4, 0),
+        CMD_REC_GIF => schedule_capture(StartMode::RecordGif, 0),
+        CMD_OCR => schedule_capture(StartMode::Ocr, 0),
+        CMD_QR_SCAN => schedule_capture(StartMode::QrScan, 0),
+        CMD_COLOR => schedule_capture(StartMode::ColorPicker, 0),
+        CMD_RULER => schedule_capture(StartMode::Ruler, 0),
         CMD_IMAGE_TOOLS => crate::image_tools::open_image_tools(),
         CMD_VIDEO_TOOLS => crate::video_tools::open_video_tools(),
         CMD_HISTORY => crate::history::open_history(),
@@ -571,53 +544,21 @@ pub fn handle_menu_command(id: usize) {
 
 pub fn invoke_hotkey_action(action: HotkeyAction) {
     match action {
-        HotkeyAction::Region => schedule_capture(StartMode::Region, None, 0),
-        HotkeyAction::Window => schedule_capture(StartMode::Window, None, 0),
-        HotkeyAction::Fullscreen => schedule_capture(StartMode::Fullscreen, None, 0),
-        HotkeyAction::LastRegion => schedule_capture(StartMode::LastRegion, None, 0),
-        HotkeyAction::Scrolling => schedule_capture(StartMode::Scrolling, None, 0),
-        HotkeyAction::RecordMp4 => schedule_capture(StartMode::RecordMp4, None, 0),
-        HotkeyAction::RecordGif => schedule_capture(StartMode::RecordGif, None, 0),
-        HotkeyAction::ColorPicker => schedule_capture(StartMode::ColorPicker, None, 0),
-        HotkeyAction::Ocr => schedule_capture(StartMode::Ocr, None, 0),
-        HotkeyAction::QrScan => schedule_capture(StartMode::QrScan, None, 0),
+        HotkeyAction::Region => schedule_capture(StartMode::Region, 0),
+        HotkeyAction::Window => schedule_capture(StartMode::Window, 0),
+        HotkeyAction::Fullscreen => schedule_capture(StartMode::Fullscreen, 0),
+        HotkeyAction::LastRegion => schedule_capture(StartMode::LastRegion, 0),
+        HotkeyAction::Scrolling => schedule_capture(StartMode::Scrolling, 0),
+        HotkeyAction::RecordMp4 => schedule_capture(StartMode::RecordMp4, 0),
+        HotkeyAction::RecordGif => schedule_capture(StartMode::RecordGif, 0),
+        HotkeyAction::ColorPicker => schedule_capture(StartMode::ColorPicker, 0),
+        HotkeyAction::Ocr => schedule_capture(StartMode::Ocr, 0),
+        HotkeyAction::QrScan => schedule_capture(StartMode::QrScan, 0),
         HotkeyAction::History => crate::history::open_history(),
-        HotkeyAction::Workflow(i) => run_workflow(i),
     }
 }
 
-pub fn quick_auto(label: &str) -> AutoRun {
-    let cfg = cfg();
-    AutoRun { tasks: cfg.quick_tasks, upload_destination: String::new(), label: label.to_string(), notify: cfg.quick_tasks.notify }
-}
-
-pub fn run_workflow(index: usize) {
-    let cfg = cfg();
-    let Some(w) = cfg.workflows.get(index).cloned() else {
-        crate::toast::show("Workflow not found", "The selected workflow no longer exists.", crate::toast::ToastKind::Error);
-        return;
-    };
-    let confirm_url = w.tasks.upload && w.tasks.copy_url;
-    let auto = AutoRun {
-        tasks: w.tasks,
-        upload_destination: w.upload_destination.clone(),
-        label: w.name.clone(),
-        notify: if confirm_url { w.tasks.notify } else { w.tasks.notify },
-    };
-    let mode = match w.mode {
-        WorkflowMode::Region => StartMode::Region,
-        WorkflowMode::Window => StartMode::Window,
-        WorkflowMode::Monitor => StartMode::Monitor,
-        WorkflowMode::Fullscreen => StartMode::Fullscreen,
-        WorkflowMode::Freeform => StartMode::Freeform,
-        WorkflowMode::MultiRegion => StartMode::Multi,
-        WorkflowMode::Scrolling => StartMode::Scrolling,
-        WorkflowMode::LastRegion => StartMode::LastRegion,
-    };
-    schedule_capture(mode, Some(auto), w.delay_ms);
-}
-
-pub fn schedule_capture(mode: StartMode, auto: Option<AutoRun>, delay_ms: u32) {
+pub fn schedule_capture(mode: StartMode, delay_ms: u32) {
     let host = host_hwnd();
     if host == 0 {
         return;
@@ -625,7 +566,7 @@ pub fn schedule_capture(mode: StartMode, auto: Option<AutoRun>, delay_ms: u32) {
     if delay_ms > 0 {
         {
             let mut sh = lock_shared();
-            sh.pending = Some(PendingCapture { mode, auto });
+            sh.pending = Some(PendingCapture { mode });
         }
         unsafe {
             let _ = KillTimer(hwnd_from_isize(host), TIMER_CAPTURE_DELAY);
@@ -635,68 +576,33 @@ pub fn schedule_capture(mode: StartMode, auto: Option<AutoRun>, delay_ms: u32) {
         crate::toast::show("Capture scheduled", &format!("The overlay opens in {secs} second{}.", if secs == 1 { "" } else { "s" }), crate::toast::ToastKind::Info);
         return;
     }
-    begin_capture_now(mode, auto);
+    begin_capture_now(mode);
 }
 
-pub fn begin_capture_now(mode: StartMode, auto: Option<AutoRun>) {
-    let paths = paths();
+pub fn begin_capture_now(mode: StartMode) {
     let cfg = cfg();
-    // Last region and automated fullscreen/monitor workflows bypass the overlay.
-    match mode {
-        StartMode::LastRegion => {
-            let Some(rect) = cfg.last_region else {
-                crate::toast::show("No last region yet", "Capture a region first; RustSnip remembers it for next time.", crate::toast::ToastKind::Info);
-                return;
-            };
-            let mon = monitor_from_rect(rect).unwrap_or_else(primary_monitor);
-            let screen = IntRect::new(0, 0, mon.rect.w.max(1), mon.rect.h.max(1));
-            let _ = screen;
-            match crate::capture::capture_region_rgba(rect) {
-                Ok(img) => {
-                    let (tasks, dest, _label) = match auto {
-                        Some(a) => (a.tasks, a.upload_destination, a.label),
-                        None => (cfg.quick_tasks, String::new(), "Quick capture".to_string()),
-                    };
-                    finish_image_tasks(img, &tasks, &dest, "last-region");
-                }
-                Err(e) => crate::toast::show("Capture failed", &e, crate::toast::ToastKind::Error),
-            }
+    // Last region bypasses the overlay and applies the quick tasks at once.
+    if mode == StartMode::LastRegion {
+        let Some(rect) = cfg.last_region else {
+            crate::toast::show("No last region yet", "Capture a region first; RustSnip remembers it for next time.", crate::toast::ToastKind::Info);
             return;
+        };
+        match crate::capture::capture_region_rgba(rect) {
+            Ok(img) => finish_image_tasks(img, &cfg.quick_tasks, "last-region"),
+            Err(e) => crate::toast::show("Capture failed", &e, crate::toast::ToastKind::Error),
         }
-        StartMode::Fullscreen if auto.is_some() => {
-            let a = auto.unwrap();
-            match crate::capture::capture_screen() {
-                Ok(frame) => {
-                    let img = frame.crop_rgba(frame.rect);
-                    finish_image_tasks(img, &a.tasks, &a.upload_destination, "fullscreen");
-                }
-                Err(e) => crate::toast::show("Capture failed", &e, crate::toast::ToastKind::Error),
-            }
-            return;
-        }
-        StartMode::Monitor if auto.is_some() => {
-            let a = auto.unwrap();
-            let (cx, cy) = cursor_pos();
-            let mon = monitor_from_point(cx, cy).unwrap_or_else(primary_monitor);
-            match crate::capture::capture_region_rgba(mon.rect) {
-                Ok(img) => finish_image_tasks(img, &a.tasks, &a.upload_destination, "monitor"),
-                Err(e) => crate::toast::show("Capture failed", &e, crate::toast::ToastKind::Error),
-            }
-            return;
-        }
-        _ => {}
+        return;
     }
     if lock_shared().recording_active {
         crate::toast::show("Recording in progress", "Stop the current recording before starting another capture.", crate::toast::ToastKind::Warning);
         return;
     }
-    overlay::show_overlay(mode, auto);
-    let _ = paths;
+    overlay::show_overlay(mode);
 }
 
 /// Apply a set of post-capture tasks on the UI thread. Heavy work (saving,
-/// upload, OCR, QR) is dispatched to background threads.
-pub fn finish_image_tasks(img: image::RgbaImage, tasks: &Tasks, upload_dest: &str, source: &str) {
+/// OCR, QR) is dispatched to background threads.
+pub fn finish_image_tasks(img: image::RgbaImage, tasks: &Tasks, source: &str) {
     let cfg = cfg();
     let paths = paths();
     let (w, h) = (img.width(), img.height());
@@ -716,19 +622,16 @@ pub fn finish_image_tasks(img: image::RgbaImage, tasks: &Tasks, upload_dest: &st
     if tasks.qr_scan {
         pipeline::qr_scan_async(img.clone(), true);
     }
-    let mut async_save_or_upload = false;
-    if tasks.upload {
-        pipeline::upload_async(img.clone(), cfg.clone(), paths.clone(), upload_dest.to_string(), tasks.save_file, tasks.copy_url, tasks.notify, source);
-        async_save_or_upload = true;
-    } else if tasks.save_file {
+    let mut async_save = false;
+    if tasks.save_file {
         pipeline::save_async(img.clone(), cfg.clone(), paths.clone(), source, !tasks.notify);
-        async_save_or_upload = true;
+        async_save = true;
     }
-    if did_copy && !async_save_or_upload && tasks.notify && !tasks.ocr && !tasks.qr_scan && !tasks.pin {
+    if did_copy && !async_save && tasks.notify && !tasks.ocr && !tasks.qr_scan && !tasks.pin {
         crate::toast::show("Copied to clipboard", &format!("{w} × {h} image is ready to paste."), crate::toast::ToastKind::Success);
     }
-    if tasks.notify && !async_save_or_upload && !did_copy && !tasks.ocr && !tasks.qr_scan && !tasks.pin {
-        crate::toast::show("Nothing to do", "This workflow has no tasks enabled.", crate::toast::ToastKind::Warning);
+    if tasks.notify && !async_save && !did_copy && !tasks.ocr && !tasks.qr_scan && !tasks.pin {
+        crate::toast::show("Nothing to do", "No task is enabled for this capture.", crate::toast::ToastKind::Warning);
     }
 }
 
@@ -787,23 +690,6 @@ fn handle_save_done(payload: Box<SaveDone>) {
             }
         }
         Err(e) => crate::toast::show("Save failed", &e, crate::toast::ToastKind::Error),
-    }
-}
-
-fn handle_upload_done(payload: Box<UploadDone>) {
-    match payload.outcome {
-        Ok(out) => {
-            let mut copied = false;
-            if payload.copy_url && !out.url.is_empty() {
-                copied = crate::clipboard::copy_text(&out.url).is_ok();
-            }
-            if payload.notify {
-                let title = format!("Uploaded to {}", if payload.dest_name.is_empty() { "destination" } else { &payload.dest_name });
-                let body = if copied { format!("{} · Copied to clipboard", out.url) } else { out.url.clone() };
-                crate::toast::show(&title, &body, crate::toast::ToastKind::Success);
-            }
-        }
-        Err(e) => crate::toast::show("Upload failed", &e, crate::toast::ToastKind::Error),
     }
 }
 
@@ -910,7 +796,7 @@ fn handle_host_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
                 }
                 let pending = lock_shared().pending.take();
                 if let Some(p) = pending {
-                    begin_capture_now(p.mode, p.auto);
+                    begin_capture_now(p.mode);
                 }
             }
             Some(LRESULT(0))
@@ -919,13 +805,6 @@ fn handle_host_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
             if lparam.0 != 0 {
                 let p = unsafe { Box::from_raw(lparam.0 as *mut SaveDone) };
                 handle_save_done(p);
-            }
-            Some(LRESULT(0))
-        }
-        WM_APP_UPLOAD_DONE => {
-            if lparam.0 != 0 {
-                let p = unsafe { Box::from_raw(lparam.0 as *mut UploadDone) };
-                handle_upload_done(p);
             }
             Some(LRESULT(0))
         }
@@ -1054,7 +933,6 @@ pub fn run() -> i32 {
     crate::pin::register(icon);
     crate::textview::register(icon);
     crate::settings::register(icon);
-    crate::qr_ui::register(icon);
     crate::image_tools::register(icon);
     crate::video_tools::register(icon);
     crate::recording::register(icon);
@@ -1147,17 +1025,9 @@ pub fn run() -> i32 {
 /// Map command-line flags to a CMD_* id. Shared by the first instance (local
 /// automation) and by forwarding to an already running instance.
 fn parse_cli_command(args: &[String]) -> Option<usize> {
-    let mut want_workflow = false;
     let mut cmd: Option<usize> = None;
     for a in args {
         let l = a.to_ascii_lowercase();
-        if want_workflow {
-            if let Ok(n) = l.parse::<usize>() {
-                cmd = Some(CMD_WORKFLOW_BASE + n);
-            }
-            want_workflow = false;
-            continue;
-        }
         match l.as_str() {
             "--settings" => cmd = Some(CMD_SETTINGS),
             "--history" => cmd = Some(CMD_HISTORY),
@@ -1174,13 +1044,11 @@ fn parse_cli_command(args: &[String]) -> Option<usize> {
             "--record-gif" => cmd = Some(CMD_REC_GIF),
             "--ocr" => cmd = Some(CMD_OCR),
             "--qr-scan" => cmd = Some(CMD_QR_SCAN),
-            "--qr" => cmd = Some(CMD_QR_GEN),
             "--color" => cmd = Some(CMD_COLOR),
             "--ruler" => cmd = Some(CMD_RULER),
             "--image-tools" => cmd = Some(CMD_IMAGE_TOOLS),
             "--video-tools" => cmd = Some(CMD_VIDEO_TOOLS),
             "--open-folder" => cmd = Some(CMD_OPEN_FOLDER),
-            "--workflow" => want_workflow = true,
             _ => {}
         }
     }

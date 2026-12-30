@@ -1,0 +1,75 @@
+filters:
+  and:
+    - note.type == "task"
+    - file.inFolder("Planning/Tasks")
+properties:
+  note.status:
+    displayName: Status
+  note.priority:
+    displayName: Priority
+  note.due:
+    displayName: Due
+  note.area:
+    displayName: Area
+views:
+  - type: table
+    name: Open
+    filters:
+      and:
+        - note.status != "done"
+    order:
+      - file.name
+      - status
+      - priority
+      - due
+      - area
+    sort:
+      - property: priority
+        direction: ASC
+      - property: due
+        direction: ASC
+    columnSize:
+      file.name: 380
+      note.status: 100
+      note.priority: 90
+      note.due: 110
+      note.area: 120
+  - type: table
+    name: All tasks
+    order:
+      - file.name
+      - status
+      - priority
+      - due
+      - area
+    sort:
+      - property: status
+        direction: ASC
+      - property: priority
+        direction: ASC
+  - type: table
+    name: Done
+    filters:
+      and:
+        - note.status == "done"
+    order:
+      - file.name
+      - priority
+      - area
+    sort:
+      - property: priority
+        direction: ASC
+  - type: kanban
+    name: Board
+    groupBy:
+      property: status
+      direction: ASC
+    groupOrder:
+      - open
+      - in-progress
+      - done
+    order:
+      - file.name
+      - priority
+      - due
+      - area

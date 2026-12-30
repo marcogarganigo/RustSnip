@@ -12,7 +12,7 @@
   <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat-square" alt="PRs welcome"></a>
 </p>
 
-RustSnip is a ShareX-style capture tool built directly on Win32, Direct2D, DirectWrite, DXGI, Media Foundation and WASAPI. It captures, annotates, records, recognizes text, reads QR codes and uploads — from a single small executable.
+RustSnip is a ShareX-style capture tool built directly on Win32, Direct2D, DirectWrite, Media Foundation and WASAPI. It captures, annotates, records, recognizes text and reads QR codes — from a single small executable.
 
 ## Download
 
@@ -20,19 +20,21 @@ RustSnip is a ShareX-style capture tool built directly on Win32, Direct2D, Direc
   <a href="https://github.com/marcogarganigo/RustSnip/releases/latest"><img src="https://img.shields.io/badge/Download-RustSnip%20v0.1.0%20portable%20for%20Windows-D66A35?style=for-the-badge&logo=windows&logoColor=white" alt="Download RustSnip v0.1.0 portable for Windows"></a>
 </p>
 
-<p align="center"><b>RustSnip v0.1.0 — portable for Windows 10 / 11 (64-bit)</b> · 3.64 MiB exe in a 1.9 MiB zip · no installer, no admin rights, no runtime</p>
+<p align="center"><b>RustSnip v0.1.0 — portable for Windows 10 / 11 (64-bit)</b> · 3.53 MiB exe in a 1.9 MiB zip · no installer, no admin rights, no runtime</p>
 
 1. Download **`RustSnip-v0.1.0-portable-win64.zip`** from the [latest release](https://github.com/marcogarganigo/RustSnip/releases/latest).
 2. Unzip the folder anywhere and run **`rustsnip.exe`**.
 
 The zip ships with an empty `portable.flag`, so RustSnip runs in portable mode at once: config, history and captures stay in a `RustSnipData` folder next to the exe. RustSnip starts in the system tray and registers its global hotkeys — press `Ctrl + Shift + H` to open History.
 
+`rustsnip.exe` carries an Authenticode signature (`CN=Marco Garganigo`, self-signed). This PC trusts the certificate, so Windows reports a valid signature; on other PCs Windows shows an unknown publisher until the certificate is trusted or the exe is signed with a CA-issued code-signing certificate.
+
 ## Why RustSnip
 
 - **Native, not wrapped.** The whole interface is drawn with Direct2D and DirectWrite. There is no Electron, no WebView and no browser engine in the process.
 - **One small executable.** No installer, no runtime, no background services. Build it, run it, pin it to the taskbar.
-- **Copy-first by default.** In the capture overlay, `Enter` copies the snip to the clipboard, `Ctrl+S` saves it to a file and `Esc` cancels. Saving and uploading are opt-in.
-- **Private by design.** No telemetry and no network traffic unless you configure an upload destination yourself. OCR runs offline with the OCR engine built into Windows.
+- **Copy-first by default.** In the capture overlay, `Enter` copies the snip to the clipboard, `Ctrl+S` saves it to a file and `Esc` cancels. Saving is opt-in.
+- **Private by design.** No telemetry and no network traffic. OCR runs offline with the OCR engine built into Windows.
 - **Keyboard driven.** Global hotkeys for every capture mode, recording, OCR, QR scanning, the color picker and the history window.
 
 ## Screenshots
@@ -72,7 +74,7 @@ The zip ships with an empty `portable.flag`, so RustSnip runs in portable mode a
 ### Tools
 - **Pin to screen** — keep screenshots on top of other windows; drag to move, wheel to zoom
 - **OCR** — extract text from a screen region with the offline Windows OCR engine; large captures are tiled and upscaled, dark themes are inverted first, so text stays accurate on 4K screens and tight UI text
-- **QR codes** — scan a QR code from the screen or generate your own
+- **QR codes** — scan a QR code from the screen
 - **Color picker** and **screen ruler**
 - **Image tools** — open, resize, rotate, flip, apply effects, pick the output format and quality, then copy or save as
 - **Video tools** — preview, trim and convert MP4 files (H.264/AAC) and export GIFs from a time range
@@ -91,30 +93,26 @@ The zip ships with an empty `portable.flag`, so RustSnip runs in portable mode a
 - Search by name and filter by type; newest captures come first
 - Open, copy, save as, reveal in Explorer, run OCR or delete straight from History
 
-### Uploads and workflows
-- Upload destinations: local or network folder, Imgur (your own client ID), or any HTTP endpoint with custom method, field, headers and response parsing
-- Workflows chain tasks such as copy, save, upload, copy URL, pin, OCR, QR scan and notifications — each with its own global hotkey
-
 ### Look and feel
-- RustSnip orange accent, warm near-black surfaces and rounded corners on one radius ladder: window 8 px, cards 6 px, controls 4 px, chips 3 px (native DWM rounding on Windows 11, rounded window region on Windows 10)
-- Theme selector in the sidebar: Auto (follows Windows), Light, Dark — applied at once
-- Custom window frame with the RustSnip logo in the title bar, flat layout and Lucide icons throughout
+- RustSnip orange accent, warm near-black surfaces and a mostly squared look on one radius ladder: cards 6 px, inputs and controls 4 px, chips 3 px; squared 34 × 18 switches (the window keeps the default Windows frame and rounding)
+- Theme cards in Settings → Appearance: System (follows Windows), Light, Dark — applied at once
+- Default Windows frame and caption on every window, with a dark title bar in the dark theme; flat layout and Lucide icons throughout
 - One style for every window: settings, history, overlay toolbar, recorder bar and toasts
-- System tray icon with grouped submenus (Capture, Record, Tools, Workflows); the app runs with a single instance
+- System tray icon with grouped submenus (Capture, Record, Tools); the app runs with a single instance
 
 ### Simple settings
-Settings has six pages, all with the same layout:
+Settings has six pages, with a search box and centred tabs at the top:
 
 | Page | What it holds |
 | --- | --- |
 | **History** | Captures in a file-manager grid or list, with filters and quick actions |
 | **Capture** | Image format, save folder, file name, save/copy behaviour, notifications and overlay options |
 | **Video** | MP4 frame rate, quality, countdown, audio, hardware encoder, GIF limits |
+| **Appearance** | Theme cards: System, Light, Dark |
 | **Shortcuts** | The Print Screen switch, the hotkey list and reset |
-| **Advanced** | Upload destinations and automation workflows |
 | **About** | Version, support link, history limit and data folders |
 
-Changes stay in a draft until you press **Save**; the footer marks unsaved pages. The theme switch saves at once.
+Every change applies and saves at once, then shows “Saved” in the footer. Text and number fields apply when you press Enter or click elsewhere.
 
 ### Make RustSnip the Windows screenshot tool
 **Settings → Shortcuts → Use RustSnip for Print Screen** switches the Print Screen key and `Win + Shift + S` from the Windows tool to RustSnip:
@@ -196,9 +194,8 @@ A second launch forwards its arguments to the running instance. Useful flags:
 | `--settings`, `--history` | Open the Settings or History window |
 | `--capture` / `--region`, `--window`, `--monitor`, `--fullscreen`, `--freeform`, `--multi`, `--scroll`, `--last-region`, `--delayed` | Start a capture |
 | `--record-mp4`, `--record-gif` | Open the top capture bar with the Record menu down, for an MP4 or GIF recording |
-| `--ocr`, `--qr-scan`, `--qr`, `--color`, `--ruler` | Open a tool |
+| `--ocr`, `--qr-scan`, `--color`, `--ruler` | Open a tool |
 | `--image-tools`, `--video-tools` | Open the Image or Video tools window |
-| `--workflow <n>` | Run the n-th workflow (0-based) |
 | `--open-folder` | Open the captures folder |
 | `--portable` | Use portable mode |
 
@@ -208,18 +205,18 @@ How RustSnip compares with the Windows screenshot tools (full method and feature
 
 | Metric | RustSnip | Snipping Tool | Snip & Sketch |
 | --- | ---: | ---: | ---: |
-| Size | 3.66 MiB, one exe | 3.22 MiB (uses .NET/WPF) | 3.67 MiB (MSIX) |
-| First visible window | 21 ms (tool window) | 108 ms (toolbar) | 434 ms (editor) |
-| Fullscreen overlay ready | 30 ms | 400 ms | 253 ms (host process)* |
-| Working set, idle | 0.28 MiB (tray) | 19.1 MiB (toolbar) | starts on demand |
-| Working set, main window | 19.0 MiB (QR tool) | 19.1 MiB (toolbar) | 73.5 MiB (editor) |
-| Working set, overlay open (1920 × 1080) | 60.4 MiB | 19.1 MiB | 75.3 MiB (host process) |
-| Working set, after closing the last window | 1.25 MiB (tray) | 0 MiB (exits in 249 ms) | 0 MiB (exits in 94–331 ms) |
-| Private bytes, idle | 1.95 MiB (tray) | 3.93 MiB (toolbar) | starts on demand |
-| Private bytes, main window | 17.7 MiB (QR tool) | 3.93 MiB (toolbar) | 66.4 MiB (editor) |
-| Private bytes, overlay open (1920 × 1080) | 36.4 MiB | 3.95 MiB | 85.9 MiB (host process) |
+| Size | 3.53 MiB, one exe | 3.22 MiB (uses .NET/WPF) | 3.67 MiB (MSIX) |
+| First visible window | 24.6 ms (Settings window) | 108 ms (toolbar) | 434 ms (editor) |
+| Fullscreen overlay ready | 25.4 ms | 400 ms | 253 ms (host process)* |
+| Working set, idle | 0.29 MiB (tray) | 19.1 MiB (toolbar) | starts on demand |
+| Working set, main window | 30.78 MiB (Settings window) | 19.1 MiB (toolbar) | 73.5 MiB (editor) |
+| Working set, overlay open (1920 × 1080) | 60.36 MiB | 19.1 MiB | 75.3 MiB (host process) |
+| Working set, after closing the last window | 1.27 MiB (tray) | 0 MiB (exits in 249 ms) | 0 MiB (exits in 94–331 ms) |
+| Private bytes, idle | 1.93 MiB (tray) | 3.93 MiB (toolbar) | starts on demand |
+| Private bytes, main window | 25.44 MiB (Settings window) | 3.93 MiB (toolbar) | 66.4 MiB (editor) |
+| Private bytes, overlay open (1920 × 1080) | 36.60 MiB | 3.95 MiB | 85.9 MiB (host process) |
 | Idle CPU | 0.00% | 0.00% | 0.00% |
-| Video, GIF, OCR, QR, uploads, workflows | Yes | No | No |
+| Video, GIF, OCR, QR | Yes | No | No |
 
 \* `ScreenClippingHost.exe` has no standard top-level overlay window; the value is the time to its overlay host process. Medians of 3 runs on the same PC; ranges, method and exit times in [docs/BENCHMARK.md](docs/BENCHMARK.md).
 
@@ -240,7 +237,7 @@ Bug reports, ideas and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIB
 ## Credits
 
 - Icons: [Lucide](https://lucide.dev) (ISC License)
-- Built with the Rust crates listed in [Cargo.toml](Cargo.toml): `windows`, `image`, `rusqlite`, `serde`, `qrcode` and `rqrr`. HTTP uploads use WinHTTP and dates use the Win32 clock, so there is no TLS or date crate in the binary
+- Built with the Rust crates listed in [Cargo.toml](Cargo.toml): `windows`, `image`, `rusqlite`, `serde` and `rqrr`. Dates use the Win32 clock, so there is no TLS or date crate in the binary
 
 ## License
 

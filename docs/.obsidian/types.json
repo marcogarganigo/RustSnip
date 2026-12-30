@@ -1,0 +1,18 @@
+{
+  "types": {
+    "aliases": "aliases",
+    "tags": "tags",
+    "cssclasses": "multitext",
+    "type": "text",
+    "status": "text",
+    "area": "text",
+    "priority": "number",
+    "severity": "text",
+    "created": "date",
+    "updated": "date",
+    "decided": "date",
+    "due": "date",
+    "date": "date",
+    "version": "text"
+  }
+}
