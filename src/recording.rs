@@ -630,6 +630,7 @@ pub fn start_recording(rect: IntRect, gif: bool) {
         paths,
         output,
         shared,
+        thumb: Mutex::new(None),
     };
     // catch_unwind guarantees finish_job always runs, so the recorder bar always
     // closes and the "recording active" flags are always cleared, even on a panic.
@@ -655,6 +656,18 @@ struct RecJob {
     paths: Paths,
     output: PathBuf,
     shared: Arc<RecorderShared>,
+    /// PNG preview built from the first captured frame, stored in history so
+    /// recordings show a real thumbnail next to images.
+    thumb: Mutex<Option<Vec<u8>>>,
+}
+
+/// Keep a small PNG of the first frame for the history grid.
+fn store_first_frame_thumb(job: &RecJob, img: &RgbaImage) {
+    if let Ok(mut slot) = job.thumb.lock() {
+        if slot.is_none() {
+            *slot = pipeline::thumbnail_png(img);
+        }
+    }
 }
 
 fn run_countdown(shared: &RecorderShared, ms: u32) -> Result<(), String> {
@@ -774,6 +787,12 @@ fn record_mp4_inner(job: &RecJob) -> Result<(), String> {
                 break;
             }
         };
+        if index == 0 {
+            let rgba = crate::util::bgra_to_rgba(frame_buf);
+            if let Some(img) = RgbaImage::from_raw(w, h, rgba) {
+                store_first_frame_thumb(job, &img);
+            }
+        }
         let ts = index as i64 * frame_ns;
         if let Err(e) = writer.write_frame(frame_buf, ts, frame_ns) {
             failure = Some(e);
@@ -887,6 +906,9 @@ fn record_gif_inner(job: &RecJob) -> Result<(), String> {
         if need_resize {
             img = imaging::resize_image(&img, tw, th);
         }
+        if frames == 0 {
+            store_first_frame_thumb(job, &img);
+        }
         match tx.try_send(img) {
             Ok(()) => {}
             Err(std::sync::mpsc::TrySendError::Full(_)) => {
@@ -929,6 +951,7 @@ fn finish_job(job: RecJob, result: Result<(), String>, kind: MediaKind) {
     let h = job.rect.h as u32;
     let rec = &job.cfg.recording;
     let notify = job.cfg.show_notifications;
+    let thumb = job.thumb.lock().ok().and_then(|mut slot| slot.take());
     match result {
         Ok(()) => {
             let detail = match kind {
@@ -946,7 +969,7 @@ fn finish_job(job: RecJob, result: Result<(), String>, kind: MediaKind) {
                 }
             };
             crate::app::lock_shared().recording_active = false;
-            pipeline::finish_media(kind, Ok(job.output.clone()), detail, notify, w, h, None, &job.cfg, &job.paths);
+            pipeline::finish_media(kind, Ok(job.output.clone()), detail, notify, w, h, thumb, &job.cfg, &job.paths);
         }
         Err(e) if e == CANCELED => {
             // Delete the discarded file; the control window shows the toast on the

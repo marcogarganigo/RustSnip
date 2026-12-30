@@ -67,6 +67,13 @@ pub enum CursorKind {
 
 pub fn apply_cursor(kind: CursorKind) {
     unsafe {
+        if kind == CursorKind::Crosshair {
+            let custom = crosshair_cursor();
+            if !custom.is_null() {
+                SetCursor(HCURSOR(custom));
+                return;
+            }
+        }
         let id = match kind {
             CursorKind::Arrow => IDC_ARROW,
             CursorKind::Hand => IDC_HAND,
@@ -279,6 +286,12 @@ fn window_text(hwnd: HWND) -> String {
     }
 }
 
+fn window_class_name(hwnd: HWND) -> String {
+    let mut buf = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd, &mut buf) };
+    String::from_utf16_lossy(&buf[..len as usize])
+}
+
 struct EnumCtx {
     x: i32,
     y: i32,
@@ -296,7 +309,9 @@ unsafe extern "system" fn enum_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
     }
     let mut pid = 0u32;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
-    if pid == ctx.own_pid {
+    // The capture overlay itself is never a target. Other RustSnip windows
+    // (Settings, History, Image/Video tools) can be captured like any app.
+    if pid == ctx.own_pid && window_class_name(hwnd) == "RustSnipOverlay" {
         return BOOL(1);
     }
     let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
@@ -319,11 +334,7 @@ unsafe extern "system" fn enum_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         return BOOL(1);
     }
     let title = window_text(hwnd);
-    let class_name = {
-        let mut buf = [0u16; 128];
-        let len = GetClassNameW(hwnd, &mut buf);
-        String::from_utf16_lossy(&buf[..len as usize])
-    };
+    let class_name = window_class_name(hwnd);
     // Skip the desktop and shell surfaces: they are not useful capture targets.
     if matches!(class_name.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow")
         && title.is_empty()
@@ -793,13 +804,12 @@ fn app_icon_rgba(size: u32) -> Vec<u8> {
     app_icon_image(size).into_raw()
 }
 
-/// Wrap the RustSnip application icon into an HICON for window classes, the
-/// tray icon and the dialogs.
-pub fn make_app_icon(size: u32) -> HICON {
-    if size == 0 {
+/// Build an HICON or HCURSOR from straight-alpha RGBA pixels (top-down rows).
+/// A cursor gets `is_icon = false` and its hotspot; an icon gets (0, 0).
+fn icon_from_rgba(rgba: &[u8], size: u32, is_icon: bool, hx: u32, hy: u32) -> HICON {
+    if size == 0 || rgba.len() < (size * size * 4) as usize {
         return HICON::default();
     }
-    let rgba = app_icon_rgba(size);
     unsafe {
         let w = size as i32;
         let h = size as i32;
@@ -842,9 +852,9 @@ pub fn make_app_icon(size: u32) -> HICON {
         let mask_bits = vec![0u8; mask_stride * size as usize];
         let mask = CreateBitmap(w, h, 1, 1, Some(mask_bits.as_ptr() as *const c_void));
         let ii = ICONINFO {
-            fIcon: BOOL(1),
-            xHotspot: 0,
-            yHotspot: 0,
+            fIcon: BOOL(is_icon as i32),
+            xHotspot: hx,
+            yHotspot: hy,
             hbmMask: mask,
             hbmColor: color,
         };
@@ -853,6 +863,98 @@ pub fn make_app_icon(size: u32) -> HICON {
         let _ = DeleteObject(HGDIOBJ(color.0));
         icon
     }
+}
+
+/// Wrap the RustSnip application icon into an HICON for window classes, the
+/// tray icon and the dialogs.
+pub fn make_app_icon(size: u32) -> HICON {
+    let rgba = app_icon_rgba(size);
+    icon_from_rgba(&rgba, size, true, 0, 0)
+}
+
+/// Capture crosshair: four short white arms on a soft dark halo, with a small
+/// orange dot in the middle. Thin and calm on dark and light desktops alike.
+/// The hotspot is the exact centre (16, 16).
+pub(crate) fn crosshair_cursor_rgba(size: u32) -> Vec<u8> {
+    let n = size as usize;
+    let k = size as f32 / 32.0;
+    let c = size as f32 * 0.5;
+    let inner = 4.4 * k;
+    let outer = 11.4 * k;
+    let half = 0.72 * k;
+    let halo = 1.05 * k;
+    let dot_r = 2.05 * k;
+    let halo_r = dot_r + 0.95 * k;
+    let halo_a = 0.42f32;
+    let white_a = 0.97f32;
+    let accent = [0xEE as f32 / 255.0, 0x8A as f32 / 255.0, 0x52 as f32 / 255.0];
+    let arm = |dx: f32, dy: f32, a: f32, b: f32, t: f32| -> bool {
+        let ax = dx.abs();
+        let ay = dy.abs();
+        (ax >= a && ax <= b && ay <= t) || (ay >= a && ay <= b && ax <= t)
+    };
+    let ss = 8usize;
+    let mut out = vec![0u8; n * n * 4];
+    for py in 0..n {
+        for px_i in 0..n {
+            let mut total = [0f32; 4]; // sum of premultiplied R, G, B, A over the samples
+            for sy in 0..ss {
+                for sx in 0..ss {
+                    let x = px_i as f32 + (sx as f32 + 0.5) / ss as f32;
+                    let y = py as f32 + (sy as f32 + 0.5) / ss as f32;
+                    let dx = x - c;
+                    let dy = y - c;
+                    let d2 = dx * dx + dy * dy;
+                    let mut s = [0f32; 4]; // one subpixel, premultiplied
+                    // Soft dark halo under the whole mark.
+                    if arm(dx, dy, inner - halo, outer + halo, half + halo) || d2 <= halo_r * halo_r {
+                        s[3] = halo_a;
+                    }
+                    // White arms.
+                    if arm(dx, dy, inner, outer, half) {
+                        let inv = 1.0 - white_a;
+                        s[0] = white_a + s[0] * inv;
+                        s[1] = white_a + s[1] * inv;
+                        s[2] = white_a + s[2] * inv;
+                        s[3] = white_a + s[3] * inv;
+                    }
+                    // Orange centre dot.
+                    if d2 <= dot_r * dot_r {
+                        s[0] = accent[0];
+                        s[1] = accent[1];
+                        s[2] = accent[2];
+                        s[3] = 1.0;
+                    }
+                    for k in 0..4 {
+                        total[k] += s[k];
+                    }
+                }
+            }
+            let samples = (ss * ss) as f32;
+            let a = total[3] / samples;
+            let i = (py * n + px_i) * 4;
+            if a > 0.0 {
+                out[i] = ((total[0] / samples) / a * 255.0).round().clamp(0.0, 255.0) as u8;
+                out[i + 1] = ((total[1] / samples) / a * 255.0).round().clamp(0.0, 255.0) as u8;
+                out[i + 2] = ((total[2] / samples) / a * 255.0).round().clamp(0.0, 255.0) as u8;
+                out[i + 3] = (a * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// Process-wide capture crosshair cursor. Returns null when Windows refuses
+/// to create it, in which case callers fall back to the stock crosshair.
+fn crosshair_cursor() -> *mut c_void {
+    use std::sync::OnceLock;
+    static CURSOR: OnceLock<isize> = OnceLock::new();
+    let h = *CURSOR.get_or_init(|| {
+        let rgba = crosshair_cursor_rgba(32);
+        let icon = icon_from_rgba(&rgba, 32, false, 16, 16);
+        icon.0 as isize
+    });
+    h as *mut c_void
 }
 
 #[cfg(test)]
@@ -907,6 +1009,35 @@ mod tests {
         // Other sizes are resampled from the 256 px master.
         let img = app_icon_image(96);
         assert_eq!((img.width(), img.height()), (96, 96));
+    }
+
+    #[test]
+    fn crosshair_cursor_is_clean_and_centered() {
+        let px = crosshair_cursor_rgba(32);
+        assert_eq!(px.len(), 32 * 32 * 4);
+        let at = |x: usize, y: usize| {
+            let i = (y * 32 + x) * 4;
+            [px[i], px[i + 1], px[i + 2], px[i + 3]]
+        };
+        // The centre is an opaque orange dot.
+        let c = at(16, 16);
+        assert_eq!(c[3], 255, "centre dot must be opaque");
+        assert!(c[0] > 200 && (90..190).contains(&c[1]) && c[2] < 120, "centre dot uses the accent colour: {c:?}");
+        // Short white arms about 8 px from the centre, on both axes. The
+        // hotspot sits on the pixel corner at (16, 16), so each arm covers two
+        // rows (or columns) of pixels with a softer edge.
+        for (x, y) in [(24, 15), (24, 16), (8, 15), (8, 16), (15, 24), (16, 24), (15, 8), (16, 8)] {
+            let p = at(x, y);
+            assert!(p[3] > 190 && p[0] > 205 && p[1] > 205 && p[2] > 205, "white arm at {x},{y}: {p:?}");
+        }
+        // The shape is tight: corners and the far edges stay transparent.
+        for (x, y) in [(0, 0), (31, 0), (0, 31), (31, 31), (16, 1), (1, 16), (30, 16), (16, 30)] {
+            assert_eq!(at(x, y)[3], 0, "transparent at {x},{y}");
+        }
+        // A dark halo sits around the white arm for contrast on light screens.
+        let edge = at(24, 14);
+        assert!(edge[3] > 0 && edge[3] < 160, "soft halo pixel next to the arm: {edge:?}");
+        assert!(!crosshair_cursor().is_null(), "custom crosshair cursor handle");
     }
 
     #[test]

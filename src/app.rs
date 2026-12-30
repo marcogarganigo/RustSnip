@@ -419,6 +419,12 @@ pub fn register_all_hotkeys() {
         return;
     }
     let cfg = cfg();
+    if cfg.default_screenshot_tool {
+        // Keep the Windows Print Screen switch off. Windows updates and the
+        // Settings app can turn it back on while RustSnip is running, and the
+        // Win+Shift+S takeover depends on Print Screen staying with RustSnip.
+        let _ = crate::platform::set_print_screen_opens_windows_tool(false);
+    }
     let mut actions: Vec<HotkeyAction> = vec![
         HotkeyAction::Region,
         HotkeyAction::Window,
@@ -482,9 +488,10 @@ pub fn register_all_hotkeys() {
         }
     }
     // Win+Shift+S belongs to Windows. When RustSnip is the default screenshot
-    // tool, the keyboard hook takes it over and fires the Region capture action.
-    let region_id = map.iter().find(|(_, a)| **a == HotkeyAction::Region).map(|(id, _)| *id);
-    hotkeys::set_win_shift_s(if cfg.default_screenshot_tool { region_id } else { None });
+    // tool, the keyboard hook takes it over and fires a Region capture. It uses
+    // its own action id, so Win+Shift+S keeps working even when the Region
+    // shortcut is cleared or cannot be registered.
+    hotkeys::set_win_shift_s(if cfg.default_screenshot_tool { Some(hotkeys::WIN_SHIFT_S_ACTION) } else { None });
     hotkeys::set_hook_entries(hook_entries);
     *status_lock() = status;
 }
@@ -891,8 +898,9 @@ fn handle_host_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> 
         }
         hotkeys::WM_APP_HOOK_ACTION => {
             let id = wparam.0 as i32;
-            let action = action_map().get(&id).cloned();
-            if let Some(a) = action {
+            if id == hotkeys::WIN_SHIFT_S_ACTION {
+                invoke_hotkey_action(HotkeyAction::Region);
+            } else if let Some(a) = action_map().get(&id).cloned() {
                 invoke_hotkey_action(a);
             }
             Some(LRESULT(0))

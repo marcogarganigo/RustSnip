@@ -8,8 +8,9 @@ use crate::db::{self, CaptureRecord};
 use crate::platform::*;
 use image::RgbaImage;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use windows::Win32::Foundation::HWND;
 
 /// Surface bitmap key base for history thumbnails (the record id is added).
@@ -20,6 +21,38 @@ const MAX_THUMBS: usize = 96;
 
 /// Page size used when reading the history list.
 const PAGE: u32 = 500;
+
+/// Ids of records whose preview is being generated in the background.
+static THUMB_BACKFILL: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
+
+fn backfill_set() -> &'static Mutex<HashSet<i64>> {
+    THUMB_BACKFILL.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Build the missing preview of an older video or GIF in the background, store
+/// it in the history database and refresh the open History window.
+fn request_thumb_backfill(id: i64, path: String) {
+    {
+        let mut pending = backfill_set().lock().unwrap_or_else(|e| e.into_inner());
+        if !pending.insert(id) {
+            return;
+        }
+    }
+    std::thread::spawn(move || {
+        let png = crate::pipeline::media_thumbnail_png(Path::new(&path));
+        let mut stored = false;
+        if let Some(png) = png {
+            let db = app::paths().db_file;
+            stored = db::set_capture_thumb(&db, id, &png).is_ok();
+        }
+        if let Ok(mut pending) = backfill_set().lock() {
+            pending.remove(&id);
+        }
+        if stored {
+            notify_changed();
+        }
+    });
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Filter {
@@ -123,6 +156,13 @@ impl HistoryStore {
                 };
                 self.error = None;
                 self.gen = self.gen.wrapping_add(1);
+                // A background backfill may have stored a preview: drop the
+                // cached empty result so the next paint decodes the new image.
+                for r in &self.records {
+                    if r.thumb_png.is_some() && matches!(self.thumbs.get(&r.id), Some(None)) {
+                        self.thumbs.remove(&r.id);
+                    }
+                }
                 if let Some(id) = self.selected {
                     if !self.records.iter().any(|r| r.id == id) {
                         self.selected = None;
@@ -163,17 +203,24 @@ impl HistoryStore {
     }
 
     /// Decode the stored thumbnail of one record when the preview needs it.
+    /// Recordings saved without a preview get one built in the background.
     pub fn ensure_thumb(&mut self, id: i64) {
         if self.thumbs.contains_key(&id) {
             return;
         }
-        let img = self
-            .records
-            .iter()
-            .find(|r| r.id == id)
+        let rec = self.records.iter().find(|r| r.id == id).cloned();
+        let img = rec
+            .as_ref()
             .and_then(|r| r.thumb_png.as_deref())
             .and_then(|b| image::load_from_memory(b).ok())
             .map(|d| d.to_rgba8());
+        if img.is_none() {
+            if let Some(r) = &rec {
+                if matches!(r.kind.as_str(), "video" | "gif") {
+                    request_thumb_backfill(r.id, r.path.clone());
+                }
+            }
+        }
         if self.thumbs.len() >= MAX_THUMBS {
             let keep = self.selected;
             self.thumbs.retain(|k, _| Some(*k) == keep);

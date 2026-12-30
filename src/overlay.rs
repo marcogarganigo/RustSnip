@@ -132,6 +132,16 @@ impl ToolMode {
         matches!(self, ToolMode::ColorPicker | ToolMode::Ruler)
     }
 
+    /// Cursor shown while picking the target. Window and monitor picking click
+    /// on a whole window, so they keep the plain arrow; region-style picks use
+    /// the thin capture crosshair.
+    fn selecting_cursor(self) -> CursorKind {
+        match self {
+            ToolMode::Window | ToolMode::Monitor => CursorKind::Arrow,
+            _ => CursorKind::Crosshair,
+        }
+    }
+
     fn source_label(self) -> &'static str {
         match self {
             ToolMode::Region => "region",
@@ -573,7 +583,7 @@ pub fn show_overlay(mode: StartMode, auto: Option<AutoRun>) {
         magnifier: cfg.overlay_magnifier,
         top_mon,
         cursor: local_cursor,
-        cursor_kind: if tm.is_utility() { CursorKind::Crosshair } else { CursorKind::Crosshair },
+        cursor_kind: if tm.is_utility() { CursorKind::Crosshair } else { tm.selecting_cursor() },
         mouse_in: true,
         selection: None,
         sel_scale_val: open_scale,
@@ -900,8 +910,12 @@ impl OverlayState {
             self.cursor_kind = CursorKind::Arrow;
             return;
         }
-        if self.mode.is_utility() || self.stage == Stage::Selecting {
+        if self.mode.is_utility() {
             self.cursor_kind = CursorKind::Crosshair;
+            return;
+        }
+        if self.stage == Stage::Selecting {
+            self.cursor_kind = self.mode.selecting_cursor();
             return;
         }
         if self.drawing.is_some() {

@@ -125,6 +125,14 @@ pub fn list_captures(db_path: &Path, limit: u32, offset: u32, kind_filter: Optio
     Ok(out)
 }
 
+/// Store a generated preview for an existing history record.
+pub fn set_capture_thumb(db_path: &Path, id: i64, png: &[u8]) -> Result<(), String> {
+    let conn = open(db_path)?;
+    conn.execute("UPDATE captures SET thumb_png = ?1 WHERE id = ?2", params![png, id])
+        .map_err(|e| format!("update capture thumbnail: {e}"))?;
+    Ok(())
+}
+
 pub fn count_captures(db_path: &Path) -> Result<u32, String> {
     let conn = open(db_path)?;
     let n: i64 = conn.query_row("SELECT COUNT(*) FROM captures", [], |r| r.get(0)).map_err(|e| format!("count history: {e}"))?;
@@ -237,6 +245,19 @@ mod tests {
         assert!(gifs.is_empty());
         assert_eq!(delete_capture(&tmp, 999_999).unwrap(), None);
         assert_eq!(count_captures(&tmp).unwrap(), 5);
+        cleanup(&tmp);
+    }
+
+    #[test]
+    fn generated_thumbnail_replaces_an_empty_one() {
+        let tmp = temp_db("thumb");
+        let mut rec = new_rec(10, "video", "clip.mp4".into());
+        rec.thumb_png = None;
+        let id = insert_capture(&tmp, &rec).unwrap();
+        assert!(list_captures(&tmp, 10, 0, None).unwrap()[0].thumb_png.is_none());
+        set_capture_thumb(&tmp, id, &[9, 8, 7]).unwrap();
+        let row = list_captures(&tmp, 10, 0, None).unwrap().remove(0);
+        assert_eq!(row.thumb_png.as_deref(), Some(&[9, 8, 7][..]));
         cleanup(&tmp);
     }
 }

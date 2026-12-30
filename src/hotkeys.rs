@@ -24,6 +24,10 @@ pub const MOD_WIN_B: u32 = 0x0008;
 pub const VK_SNAPSHOT_U: u32 = 0x2C;
 /// The S key, used for the Win+Shift+S takeover.
 pub const VK_S_U: u32 = 0x53;
+/// Reserved hook action for Win+Shift+S. It is not a hotkey id: the host
+/// always maps it to a Region capture, even when the Region shortcut is
+/// cleared, unbound or fails to register.
+pub const WIN_SHIFT_S_ACTION: i32 = 0x5753;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ParsedHotkey {
@@ -56,6 +60,7 @@ struct HookState {
 
 const SUSPENDED_PRESS: i32 = -1;
 const PRINTSCREEN_SCAN: u32 = 0x37;
+const S_SCAN: u32 = 0x1F;
 
 static HOOK: OnceLock<Mutex<HookState>> = OnceLock::new();
 static HOOK_HOST: AtomicIsize = AtomicIsize::new(0);
@@ -286,9 +291,11 @@ pub fn capture_hotkey_string(vk: u32, ctrl: bool, alt: bool, shift: bool, win: b
 pub fn current_modifiers() -> (bool, bool, bool, bool) {
     unsafe {
         let down = |vk: VIRTUAL_KEY| GetAsyncKeyState(vk.0 as i32) < 0;
-        let ctrl = down(VK_CONTROL);
-        let alt = down(VK_MENU);
-        let shift = down(VK_SHIFT);
+        // Ask for the left and right keys explicitly so neither Shift, Ctrl or
+        // Alt is missed, whichever side of the keyboard the user pressed.
+        let ctrl = down(VK_LCONTROL) || down(VK_RCONTROL);
+        let alt = down(VK_LMENU) || down(VK_RMENU);
+        let shift = down(VK_LSHIFT) || down(VK_RSHIFT);
         let win = down(VK_LWIN) || down(VK_RWIN);
         (ctrl, alt, shift, win)
     }
@@ -358,6 +365,15 @@ pub fn hook_entry_count() -> usize {
 /// 0x37) for tools and remote sessions that inject keys without a virtual key.
 fn is_printscreen(vk: u32, scan: u32, extended: bool) -> bool {
     vk == VK_SNAPSHOT_U || (vk == 0 && scan == PRINTSCREEN_SCAN && extended)
+}
+
+/// Virtual key of an S press, also when the event only carries its scan code.
+fn is_s_vk(kb: &KBDLLHOOKSTRUCT) -> u32 {
+    if kb.vkCode == 0 && kb.scanCode == S_SCAN {
+        VK_S_U
+    } else {
+        kb.vkCode
+    }
 }
 
 /// True when an S key event with exactly Win+Shift held is the combination we
@@ -430,7 +446,10 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
         // Win+Shift+S takeover (when RustSnip is the default screenshot tool):
         // Windows reserves this combination, so a low-level hook is the only
         // way to claim it. Swallow the S press, its repeats and its release.
-        if (is_down || is_up) && kb.vkCode == VK_S_U {
+        // A scan-code-only event covers tools and remote sessions that inject
+        // the key without a virtual key.
+        let is_s = kb.vkCode == VK_S_U || (kb.vkCode == 0 && kb.scanCode == S_SCAN);
+        if (is_down || is_up) && is_s {
             let mut st = lock_hook();
             if !st.suspended {
                 if is_up {
@@ -442,7 +461,7 @@ unsafe extern "system" fn ll_keyboard_proc(code: i32, wparam: WPARAM, lparam: LP
                     // Auto-repeat while the combination is held: keep it swallowed.
                     return LRESULT(1);
                 } else if let Some(id) = st.win_shift_s {
-                    if is_win_shift_s(kb.vkCode, modifier_mask()) {
+                    if is_win_shift_s(is_s_vk(kb), modifier_mask()) {
                         st.s_down = true;
                         let host = st.host;
                         drop(st);

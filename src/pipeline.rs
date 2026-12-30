@@ -80,6 +80,21 @@ pub fn thumbnail_png(img: &RgbaImage) -> Option<Vec<u8>> {
     imaging::encode_png(&th).ok()
 }
 
+/// Build a history thumbnail from a video or GIF file. Recordings carry a
+/// preview from their first frame; this covers older records and exported
+/// files that reach history without one.
+pub fn media_thumbnail_png(path: &Path) -> Option<Vec<u8>> {
+    if !path.is_file() {
+        return None;
+    }
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if ext == "gif" {
+        let img = image::open(path).ok()?.to_rgba8();
+        return thumbnail_png(&img);
+    }
+    crate::video_tools::video_thumbnail_png(path)
+}
+
 pub fn register_history_image(path: &Path, img: &RgbaImage, bytes: u64, source: &str, paths: &Paths, cfg: &Config) -> Result<i64, String> {
     let rec = db::NewCapture {
         created_at: unix_secs(),

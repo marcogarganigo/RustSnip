@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
-use windows::core::{GUID, PCWSTR, PROPVARIANT};
+use windows::core::{GUID, Interface, PCWSTR, PROPVARIANT};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Media::MediaFoundation::*;
@@ -150,7 +150,8 @@ unsafe fn open_video_reader(path: &Path, w: u32, h: u32, fps: u32, start_100ns: 
     result.map_err(|e| format!("Cannot configure video conversion: {e}"))?;
     let actual = reader.GetCurrentMediaType(video_idx).map_err(mf_err)?;
     let stride = actual.GetUINT32(&MF_MT_DEFAULT_STRIDE).map(|v| v as i32).unwrap_or((w * 4) as i32);
-    let pos = PROPVARIANT::from(start_100ns);
+    // SetCurrentPosition requires VT_I8; PROPVARIANT::from(u64) would be VT_UI8 and fail with E_INVALIDARG.
+    let pos = PROPVARIANT::from(start_100ns as i64);
     reader.SetCurrentPosition(&GUID::from_u128(0), &pos).map_err(mf_err)?;
     Ok((reader, stride))
 }
@@ -166,22 +167,9 @@ unsafe fn read_video(reader: &IMFSourceReader) -> Result<(Option<IMFSample>, i64
     Ok((sample, ts, flags))
 }
 
-unsafe fn sample_bytes(sample: &IMFSample) -> Result<Vec<u8>, String> {
-    let buf = sample.ConvertToContiguousBuffer().map_err(mf_err)?;
-    let mut ptr: *mut u8 = std::ptr::null_mut();
-    let mut len = 0u32;
-    buf.Lock(&mut ptr, None, Some(&mut len)).map_err(mf_err)?;
-    if ptr.is_null() || len == 0 {
-        let _ = buf.Unlock();
-        return Ok(Vec::new());
-    }
-    let out = std::slice::from_raw_parts(ptr, len as usize).to_vec();
-    let _ = buf.Unlock();
-    Ok(out)
-}
-
-/// Copy an RGB32 sample into a top-down opaque BGRA buffer of `w × h`.
-fn sample_to_bgra(bytes: &[u8], w: u32, h: u32, stride: i32) -> Result<Vec<u8>, String> {
+/// Copy RGB32 scanlines into a top-down opaque BGRA buffer of `w × h`.
+/// `stride` is the row pitch in bytes; a negative value means bottom-up rows.
+fn copy_rgb32_to_bgra(bytes: &[u8], w: u32, h: u32, stride: i32) -> Result<Vec<u8>, String> {
     let row_bytes = (w * 4) as usize;
     let need = row_bytes * h as usize;
     if bytes.len() < need {
@@ -204,6 +192,54 @@ fn sample_to_bgra(bytes: &[u8], w: u32, h: u32, stride: i32) -> Result<Vec<u8>, 
         i += 4;
     }
     Ok(out)
+}
+
+/// Guess the real RGB32 row pitch when the buffer exposes no 2D description.
+/// Media Foundation aligns scanlines (often to 64 bytes) and may pad the
+/// height too, so the media type's default stride can be smaller than the pitch.
+fn guess_rgb32_stride(len: usize, w: u32, h: u32, reported: i32) -> i32 {
+    let row = (w * 4) as usize;
+    for align in [64usize, 32, 16, 8, 4] {
+        let pitch = (row + align - 1) & !(align - 1);
+        if pitch * h as usize <= len {
+            return pitch as i32;
+        }
+    }
+    reported
+}
+
+/// Copy one RGB32 sample (as delivered by the source reader) into a top-down
+/// opaque BGRA buffer of `w × h`. Uses IMF2DBuffer so the real row pitch is
+/// honoured, with a conservative fallback for plain contiguous buffers.
+unsafe fn sample_to_bgra(sample: &IMFSample, w: u32, h: u32, reported_stride: i32) -> Result<Vec<u8>, String> {
+    let buf = sample.ConvertToContiguousBuffer().map_err(mf_err)?;
+    if let Ok(buf2d) = buf.cast::<IMF2DBuffer>() {
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut pitch = 0i32;
+        if buf2d.Lock2D(&mut ptr, &mut pitch).is_ok() {
+            let res = if ptr.is_null() || pitch == 0 {
+                Err("Decoded frame buffer is empty.".to_string())
+            } else {
+                let len = pitch.unsigned_abs() as usize * h as usize;
+                let bytes = std::slice::from_raw_parts(ptr, len);
+                copy_rgb32_to_bgra(bytes, w, h, pitch)
+            };
+            let _ = buf2d.Unlock2D();
+            return res;
+        }
+    }
+    let mut ptr: *mut u8 = std::ptr::null_mut();
+    let mut len = 0u32;
+    buf.Lock(&mut ptr, None, Some(&mut len)).map_err(mf_err)?;
+    let res = if ptr.is_null() || len == 0 {
+        Err("Decoded frame buffer is empty.".to_string())
+    } else {
+        let bytes = std::slice::from_raw_parts(ptr, len as usize);
+        let stride = guess_rgb32_stride(bytes.len(), w, h, reported_stride);
+        copy_rgb32_to_bgra(bytes, w, h, stride)
+    };
+    let _ = buf.Unlock();
+    res
 }
 
 fn bgra_to_rgba(bgra: &[u8], w: u32, h: u32) -> Result<RgbaImage, String> {
@@ -260,15 +296,21 @@ fn extract_preview(path: &Path, at_ms: u64, probe: &Probe) -> Option<RgbaImage> 
                 return None;
             }
             let Some(sample) = sample else { continue };
-            let bytes = sample_bytes(&sample).ok()?;
-            if bytes.is_empty() {
-                continue;
-            }
-            let bgra = sample_to_bgra(&bytes, pw, ph, stride).ok()?;
+            let Ok(bgra) = sample_to_bgra(&sample, pw, ph, stride) else { continue };
             return bgra_to_rgba(&bgra, pw, ph).ok();
         }
         None
     }
+}
+
+/// Decode one frame from a video file and return a history thumbnail PNG.
+/// Used for exported files without a loaded preview and to backfill older
+/// history records that were saved before recordings carried a preview.
+pub(crate) fn video_thumbnail_png(path: &Path) -> Option<Vec<u8>> {
+    let probe = probe_video(path).ok()?;
+    let at = (probe.duration_ms / 4).min(1000);
+    let img = extract_preview(path, at, &probe)?;
+    crate::pipeline::thumbnail_png(&img)
 }
 
 struct Resampler {
@@ -404,7 +446,8 @@ fn audio_pass(job: &ExportJob, writer: &Mp4Writer, prog: &Progress, start_100: u
         let rate = out_t.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND).unwrap_or(48000);
         let channels = out_t.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS).unwrap_or(2).max(1) as usize;
         let is_float = out_t.GetGUID(&MF_MT_SUBTYPE).map(|g| g == MFAudioFormat_Float).unwrap_or(false);
-        let pos = PROPVARIANT::from(start_100);
+        // VT_I8 as required by IMFSourceReader::SetCurrentPosition.
+        let pos = PROPVARIANT::from(start_100 as i64);
         reader.SetCurrentPosition(&GUID::from_u128(0), &pos).map_err(mf_err)?;
 
         let range_ms = job.end_ms.saturating_sub(job.start_ms).max(1);
@@ -506,11 +549,7 @@ fn export_mp4(job: &ExportJob, prog: &Progress) -> Result<ExportSummary, String>
             break;
         }
         first = false;
-        let bytes = unsafe { sample_bytes(&sample)? };
-        if bytes.is_empty() {
-            continue;
-        }
-        let bgra = sample_to_bgra(&bytes, w, h, stride)?;
+        let Ok(bgra) = (unsafe { sample_to_bgra(&sample, w, h, stride) }) else { continue };
         writer.write_frame(&bgra, frames as i64 * fdur, fdur)?;
         frames += 1;
         if frames % 4 == 0 || frames == expected {
@@ -583,11 +622,7 @@ fn export_gif(job: &ExportJob, prog: &Progress) -> Result<ExportSummary, String>
             break;
         }
         first = false;
-        let bytes = unsafe { sample_bytes(&sample)? };
-        if bytes.is_empty() {
-            continue;
-        }
-        let bgra = sample_to_bgra(&bytes, w, h, stride)?;
+        let Ok(bgra) = (unsafe { sample_to_bgra(&sample, w, h, stride) }) else { continue };
         let rgba = bgra_to_rgba(&bgra, w, h)?;
         enc.encode_frame(Frame::from_parts(rgba, 0, 0, delay)).map_err(|e| {
             let _ = std::fs::remove_file(&job.dst);
@@ -960,10 +995,15 @@ impl VtState {
             msg.push_str(" · ");
             msg.push_str(warn);
         }
-        // Register in history with the preview as thumbnail.
+        // Register in history with the preview as thumbnail; when no preview
+        // is loaded, decode a frame from the exported file instead.
         let cfg = app::cfg();
         let paths = app::paths();
-        let thumb = self.preview.as_ref().and_then(crate::pipeline::thumbnail_png);
+        let thumb = self
+            .preview
+            .as_ref()
+            .and_then(crate::pipeline::thumbnail_png)
+            .or_else(|| crate::pipeline::media_thumbnail_png(&sum.path));
         let bytes = std::fs::metadata(&sum.path).map(|m| m.len()).unwrap_or(0);
         let kind = if gif { "gif" } else { "video" };
         if let Err(e) = crate::pipeline::register_history_media(&sum.path, kind, sum.width, sum.height, bytes, thumb, "video tools", &paths, &cfg) {
