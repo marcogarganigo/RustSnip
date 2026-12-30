@@ -722,9 +722,10 @@ pub fn show_overlay(mode: StartMode, auto: Option<AutoRun>) {
         }
         app::lock_shared().overlay_active = true;
         let _ = ShowWindow(hwnd, SW_SHOW);
+        // Paint the first frame right away, before the foreground handshake.
+        let _ = UpdateWindow(hwnd);
         force_foreground(hwnd.0 as isize);
         let _ = SetFocus(hwnd);
-        let _ = UpdateWindow(hwnd);
     }
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     LAST_ACTIVATION_MS_BITS.store(ms.to_bits(), Ordering::Relaxed);

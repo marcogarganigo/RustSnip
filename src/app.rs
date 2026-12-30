@@ -164,9 +164,8 @@ pub fn init_shared() {
     if !existed {
         let _ = cfg.save(&paths.config_file);
     }
-    if let Err(e) = crate::db::init_db(&paths.db_file) {
-        paths.log(&format!("db init failed: {e}"));
-    }
+    // The history database opens lazily on first use (history window, saved
+    // capture): startup does not pay for SQLite and idle holds no DB pages.
     let mut sh = lock_shared();
     sh.paths = paths;
     sh.cfg = cfg;
@@ -760,7 +759,6 @@ pub fn on_ui_window_destroyed(closing: isize) {
         let _ = EnumWindows(Some(scan), LPARAM(&mut ctx as *mut Ctx as isize));
     }
     if !ctx.others {
-        crate::capture::release_capture_cache();
         crate::gfx::release_idle_gfx();
         trim_working_set();
     }
@@ -1045,14 +1043,6 @@ pub fn run() -> i32 {
         return 0;
     }
     init_shared();
-    // Keep the Windows Print Screen switch and the autostart entry in sync with
-    // the saved "default screenshot tool" setting.
-    if !snapshot && crate::app::cfg().default_screenshot_tool {
-        let _ = crate::platform::set_print_screen_opens_windows_tool(false);
-        if !crate::platform::autostart_enabled() {
-            let _ = crate::platform::set_autostart(true);
-        }
-    }
     let icon = make_app_icon(32);
     {
         let mut sh = lock_shared();
@@ -1069,7 +1059,6 @@ pub fn run() -> i32 {
     crate::video_tools::register(icon);
     crate::recording::register(icon);
     crate::scrolling::register(icon);
-
     let class_w = wide("RustSnipHost");
     let title_w = wide("RustSnipHost");
     let hwnd = unsafe {
@@ -1100,8 +1089,26 @@ pub fn run() -> i32 {
         let mut sh = lock_shared();
         sh.host = host_isize;
     }
+    // Command-line actions for the first instance (also used for automation).
+    // Run the requested window before the tray icon, keyboard hook, hotkeys
+    // and registry sync, so a tool window or overlay is on screen as early as
+    // possible; the tray comes up right after it.
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        if let Some(cmd) = parse_cli_command(&args) {
+            handle_menu_command(cmd);
+        }
+    }
     if !snapshot {
         add_tray_icon();
+        // Keep the Windows Print Screen switch and the autostart entry in sync
+        // with the saved "default screenshot tool" setting.
+        if crate::app::cfg().default_screenshot_tool {
+            let _ = crate::platform::set_print_screen_opens_windows_tool(false);
+            if !crate::platform::autostart_enabled() {
+                let _ = crate::platform::set_autostart(true);
+            }
+        }
         let hook = hotkeys::install_keyboard_hook(host_isize);
         {
             let mut sh = lock_shared();
@@ -1114,16 +1121,6 @@ pub fn run() -> i32 {
         let status = hotkey_status();
         if !status.failures.is_empty() {
             paths().log(&format!("Hotkey registration issues: {}", status.failures.join("; ")));
-        }
-    }
-
-    // Command-line actions for the first instance (also used for automation).
-    {
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        if let Some(cmd) = parse_cli_command(&args) {
-            unsafe {
-                let _ = PostMessageW(hwnd, WM_APP_COMMAND, WPARAM(cmd), LPARAM(0));
-            }
         }
     }
 

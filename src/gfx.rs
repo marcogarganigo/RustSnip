@@ -13,6 +13,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_UNKNOWN};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
@@ -443,12 +444,22 @@ struct CachedImage {
     bitmap: ID2D1Bitmap,
 }
 
-/// Owns the Direct2D HWND render target and its cached bitmaps for one window.
+/// Owns the Direct2D render target and its cached bitmaps for one window.
+///
+/// Frames are drawn by a Direct2D DC render target (software rasterizer) into a
+/// top-down DIB section and copied to the window with one BitBlt. Unlike an
+/// HWND render target this never creates a hardware D3D device: the GPU driver
+/// is not loaded (no ~50 MB of private driver memory, no ~150 ms device setup)
+/// and a window frame costs well under a millisecond of CPU.
 pub struct Surface {
     hwnd: HWND,
     width: u32,
     height: u32,
-    rt: Option<ID2D1HwndRenderTarget>,
+    rt: Option<ID2D1DCRenderTarget>,
+    target: Option<ID2D1RenderTarget>,
+    mem_dc: HDC,
+    dib: Option<HBITMAP>,
+    old: HGDIOBJ,
     layer: Option<ID2D1Layer>,
     images: FastMap<u64, CachedImage>,
     brushes: FastMap<u32, ID2D1SolidColorBrush>,
@@ -457,26 +468,60 @@ pub struct Surface {
 impl Surface {
     pub fn new(hwnd: HWND) -> Self {
         // A typical window uses 10-30 distinct colours; pre-size both maps.
-        Self { hwnd, width: 0, height: 0, rt: None, layer: None, images: fast_map(), brushes: fast_map_cap(32) }
+        Self {
+            hwnd,
+            width: 0,
+            height: 0,
+            rt: None,
+            target: None,
+            mem_dc: HDC(std::ptr::null_mut()),
+            dib: None,
+            old: HGDIOBJ(std::ptr::null_mut()),
+            layer: None,
+            images: fast_map(),
+            brushes: fast_map_cap(32),
+        }
     }
 
     pub fn clear_images(&mut self) {
         self.images.clear();
     }
 
-    pub fn set_hwnd(&mut self, hwnd: HWND) {
-        self.hwnd = hwnd;
+    /// Drop the render target, its DIB and every target-bound cache.
+    fn release_target(&mut self) {
         self.rt = None;
+        self.target = None;
         self.layer = None;
         self.images.clear();
         self.brushes.clear();
         self.width = 0;
         self.height = 0;
+        unsafe {
+            if !self.mem_dc.is_invalid() {
+                if let Some(b) = self.dib.take() {
+                    let _ = SelectObject(self.mem_dc, self.old);
+                    let _ = DeleteObject(HGDIOBJ(b.0));
+                }
+                let _ = DeleteDC(self.mem_dc);
+                // GDI batches deletes; flush so a fullscreen DIB is returned
+                // to the OS right when the window closes, not seconds later.
+                let _ = GdiFlush();
+            }
+        }
+        self.mem_dc = HDC(std::ptr::null_mut());
+        self.dib = None;
+        self.old = HGDIOBJ(std::ptr::null_mut());
+    }
+
+    pub fn set_hwnd(&mut self, hwnd: HWND) {
+        self.release_target();
+        self.hwnd = hwnd;
     }
 
     fn props() -> D2D1_RENDER_TARGET_PROPERTIES {
         D2D1_RENDER_TARGET_PROPERTIES {
-            r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            // Software rasterizer: no D3D device, no GPU driver load.
+            r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE,
             pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_IGNORE },
             dpiX: 96.0,
             dpiY: 96.0,
@@ -489,85 +534,127 @@ impl Surface {
         if w == 0 || h == 0 {
             return Ok(());
         }
-        if let Some(rt) = &self.rt {
-            if self.width != w || self.height != h {
-                let size = D2D_SIZE_U { width: w, height: h };
-                unsafe {
-                    rt.Resize(&size)?;
-                }
-                self.width = w;
-                self.height = h;
-            }
+        if self.rt.is_some() && self.width == w && self.height == h {
             return Ok(());
         }
-        let props = Self::props();
-        let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
-            hwnd: self.hwnd,
-            pixelSize: D2D_SIZE_U { width: w, height: h },
-            // Present immediately: a hover frame lands on screen at once instead
-            // of waiting for the next vblank. DWM still paces the final output.
-            presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY,
-        };
-        let rt = unsafe { g.factory.CreateHwndRenderTarget(&props, &hwnd_props) }?;
-        self.rt = Some(rt);
-        self.width = w;
-        self.height = h;
-        self.layer = None;
-        self.images.clear();
-        self.brushes.clear();
+        self.release_target();
+        unsafe {
+            let mem_dc = CreateCompatibleDC(HDC(std::ptr::null_mut()));
+            if mem_dc.is_invalid() {
+                return Err(windows::Win32::Foundation::E_OUTOFMEMORY.into());
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w as i32,
+                    biHeight: -(h as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let dib = match CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+                Ok(b) if !bits.is_null() => b,
+                _ => {
+                    let _ = DeleteDC(mem_dc);
+                    return Err(windows::Win32::Foundation::E_OUTOFMEMORY.into());
+                }
+            };
+            let old = SelectObject(mem_dc, HGDIOBJ(dib.0));
+            let rt: ID2D1DCRenderTarget = match g.factory.CreateDCRenderTarget(&Self::props()) {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = SelectObject(mem_dc, old);
+                    let _ = DeleteObject(HGDIOBJ(dib.0));
+                    let _ = DeleteDC(mem_dc);
+                    return Err(e);
+                }
+            };
+            let rc = windows::Win32::Foundation::RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
+            if let Err(e) = rt.BindDC(mem_dc, &rc) {
+                let _ = SelectObject(mem_dc, old);
+                let _ = DeleteObject(HGDIOBJ(dib.0));
+                let _ = DeleteDC(mem_dc);
+                return Err(e);
+            }
+            let target: ID2D1RenderTarget = match rt.cast() {
+                Ok(t) => t,
+                Err(e) => {
+                    let _ = SelectObject(mem_dc, old);
+                    let _ = DeleteObject(HGDIOBJ(dib.0));
+                    let _ = DeleteDC(mem_dc);
+                    return Err(e);
+                }
+            };
+            self.mem_dc = mem_dc;
+            self.dib = Some(dib);
+            self.old = old;
+            self.rt = Some(rt);
+            self.target = Some(target);
+            self.width = w;
+            self.height = h;
+        }
         Ok(())
     }
 
-    /// Render one frame. The closure gets a canvas and can mutate any window
-    /// state that is not owned by `Surface`. Returns `None` when the client area
-    /// is empty. On device loss the target and cached bitmaps are dropped; the
-    /// caller should invalidate so a fresh frame is drawn.
+    /// Render one frame into the DIB and blit it to the window. The closure gets
+    /// a canvas and can mutate any window state that is not owned by `Surface`.
+    /// Returns `None` when the client area is empty. On failure the target and
+    /// cached bitmaps are dropped; the caller should invalidate so a fresh frame
+    /// is drawn.
     pub fn render<R>(&mut self, w: u32, h: u32, f: impl FnOnce(&mut Canvas) -> R) -> Result<Option<R>, RenderError> {
         if w == 0 || h == 0 {
-            self.width = w;
-            self.height = h;
             return Err(RenderError::Empty);
         }
         let g = gfx();
         if self.ensure_target(g, w, h).is_err() {
-            self.rt = None;
-            self.layer = None;
-            self.width = 0;
-            self.height = 0;
-            self.images.clear();
-            self.brushes.clear();
+            self.release_target();
             return Err(RenderError::Recreate);
         }
-        let rt = match self.rt.as_ref() {
-            Some(rt) => rt,
-            None => return Err(RenderError::Recreate),
+        let (rt, target) = match (self.rt.as_ref(), self.target.as_ref()) {
+            (Some(rt), Some(target)) => (rt, target),
+            _ => return Err(RenderError::Recreate),
         };
         unsafe {
-            rt.BeginDraw();
+            target.BeginDraw();
         }
         let out = {
             let mut canvas = Canvas {
                 gfx: g,
-                rt,
+                rt: target,
                 images: &mut self.images,
                 brushes: &mut self.brushes,
                 layer: &mut self.layer,
                 w: w as f32,
                 h: h as f32,
             };
-            f(&mut canvas)
+            let out = f(&mut canvas);
+            let end = unsafe { target.EndDraw(None, None) };
+            if end.is_err() {
+                self.release_target();
+                return Err(RenderError::Recreate);
+            }
+            out
         };
-        let end = unsafe { rt.EndDraw(None, None) };
-        if end.is_err() {
-            self.rt = None;
-            self.layer = None;
-            self.width = 0;
-            self.height = 0;
-            self.images.clear();
-            self.brushes.clear();
-            return Err(RenderError::Recreate);
+        // One BitBlt from the DIB to the window.
+        unsafe {
+            let dst = GetDC(self.hwnd);
+            if !dst.is_invalid() {
+                let _ = BitBlt(dst, 0, 0, w as i32, h as i32, self.mem_dc, 0, 0, SRCCOPY);
+                let _ = ReleaseDC(self.hwnd, dst);
+            }
         }
+        let _ = rt;
         Ok(Some(out))
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        self.release_target();
     }
 }
 

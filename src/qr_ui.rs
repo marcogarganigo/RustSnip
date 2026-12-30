@@ -70,7 +70,8 @@ pub fn open_qr_generator() {
                 return;
             }
         }
-        let s = scale_for_point(cursor_pos().0, cursor_pos().1).clamp(1.0, 4.0);
+        let (cx, cy) = cursor_pos();
+        let s = scale_for_point(cx, cy).clamp(1.0, 4.0);
         let (w, h) = win_size(s);
         let r = center_on_primary_monitor(w, h);
         let theme = app::theme();

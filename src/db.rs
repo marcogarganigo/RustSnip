@@ -40,10 +40,7 @@ fn open(db_path: &Path) -> Result<Connection, String> {
     Ok(conn)
 }
 
-pub fn init_db(db_path: &Path) -> Result<(), String> {
-    let conn = open(db_path)?;
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS captures (
+const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS captures (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             created_at INTEGER NOT NULL,
             kind TEXT NOT NULL,
@@ -56,14 +53,23 @@ pub fn init_db(db_path: &Path) -> Result<(), String> {
         );
         CREATE INDEX IF NOT EXISTS idx_captures_created ON captures(created_at DESC);
         CREATE INDEX IF NOT EXISTS idx_captures_created_id ON captures(created_at DESC, id DESC);
-        CREATE INDEX IF NOT EXISTS idx_captures_kind_created ON captures(kind, created_at DESC, id DESC);",
-    )
-    .map_err(|e| format!("create history schema: {e}"))?;
-    Ok(())
+        CREATE INDEX IF NOT EXISTS idx_captures_kind_created ON captures(kind, created_at DESC, id DESC);";
+
+/// Open the history database and make sure the schema exists. Every caller
+/// goes through here, so the database is created lazily on first use and the
+/// tray start-up never touches SQLite.
+fn connect(db_path: &Path) -> Result<Connection, String> {
+    let conn = open(db_path)?;
+    conn.execute_batch(SCHEMA).map_err(|e| format!("create history schema: {e}"))?;
+    Ok(conn)
+}
+
+pub fn init_db(db_path: &Path) -> Result<(), String> {
+    connect(db_path).map(|_| ())
 }
 
 pub fn insert_capture(db_path: &Path, rec: &NewCapture) -> Result<i64, String> {
-    let conn = open(db_path)?;
+    let conn = connect(db_path)?;
     conn.execute(
         "INSERT INTO captures (created_at, kind, path, width, height, bytes, thumb_png, source)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -79,7 +85,7 @@ pub fn trim_history(db_path: &Path, limit: u32) -> Result<usize, String> {
     if limit == 0 {
         return Ok(0);
     }
-    let conn = open(db_path)?;
+    let conn = connect(db_path)?;
     let n = conn
         .execute(
             "DELETE FROM captures WHERE id NOT IN (SELECT id FROM captures ORDER BY created_at DESC, id DESC LIMIT ?1)",
@@ -90,7 +96,7 @@ pub fn trim_history(db_path: &Path, limit: u32) -> Result<usize, String> {
 }
 
 pub fn list_captures(db_path: &Path, limit: u32, offset: u32, kind_filter: Option<&str>) -> Result<Vec<CaptureRecord>, String> {
-    let conn = open(db_path)?;
+    let conn = connect(db_path)?;
     let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<CaptureRecord> {
         Ok(CaptureRecord {
             id: row.get(0)?,
@@ -127,14 +133,14 @@ pub fn list_captures(db_path: &Path, limit: u32, offset: u32, kind_filter: Optio
 
 /// Store a generated preview for an existing history record.
 pub fn set_capture_thumb(db_path: &Path, id: i64, png: &[u8]) -> Result<(), String> {
-    let conn = open(db_path)?;
+    let conn = connect(db_path)?;
     conn.execute("UPDATE captures SET thumb_png = ?1 WHERE id = ?2", params![png, id])
         .map_err(|e| format!("update capture thumbnail: {e}"))?;
     Ok(())
 }
 
 pub fn count_captures(db_path: &Path) -> Result<u32, String> {
-    let conn = open(db_path)?;
+    let conn = connect(db_path)?;
     let n: i64 = conn.query_row("SELECT COUNT(*) FROM captures", [], |r| r.get(0)).map_err(|e| format!("count history: {e}"))?;
     Ok(n.max(0) as u32)
 }
@@ -142,7 +148,7 @@ pub fn count_captures(db_path: &Path) -> Result<u32, String> {
 /// Delete a history record. Returns its file path so the caller can decide
 /// whether to remove the file too.
 pub fn delete_capture(db_path: &Path, id: i64) -> Result<Option<String>, String> {
-    let conn = open(db_path)?;
+    let conn = connect(db_path)?;
     let path: Option<String> = conn
         .query_row("SELECT path FROM captures WHERE id = ?1", params![id], |r| r.get(0))
         .optional()

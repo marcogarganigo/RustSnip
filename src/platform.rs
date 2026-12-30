@@ -241,6 +241,12 @@ pub fn primary_monitor() -> MonitorInfo {
 }
 
 pub fn virtual_screen() -> IntRect {
+    // Probe hook: RUSTSNIP_TEST_PRIMARY=1 confines full-desktop captures (and
+    // the overlay) to the primary display, so automated tests and benchmarks
+    // never cover the other monitors of a multi-monitor desktop.
+    if std::env::var_os("RUSTSNIP_TEST_PRIMARY").is_some() {
+        return primary_monitor().rect;
+    }
     unsafe {
         let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
         let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
