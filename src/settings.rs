@@ -1211,7 +1211,7 @@ impl SettingsState {
         ui.c.fill_round(toggle_r, R_LG * s, th.bg_alt);
         ui.c.stroke_round(toggle_r.inset(0.5), (R_LG - 0.5) * s, th.border, 1.0);
         let half_w = (toggle_w - 4.0 * s) * 0.5;
-        for (i, (icon, tip)) in [(Icon::MultiRegion, "Grid view"), (Icon::Step, "List view")].into_iter().enumerate() {
+        for (i, (icon, tip)) in [(Icon::LayoutGrid, "Grid view"), (Icon::Step, "List view")].into_iter().enumerate() {
             let r = Rect::new(toggle_r.x + 2.0 * s + i as f32 * half_w, toggle_r.y + 2.0 * s, half_w, bar_h - 4.0 * s);
             let active = (i == 1) == self.hist_view_list;
             if active {
@@ -1236,7 +1236,7 @@ impl SettingsState {
             }
             ui.set_tooltip(r, tip);
         }
-        if ui.icon_button(refresh_r, Icon::Redo, "Refresh", false, true, IconButtonKind::Standard) {
+        if ui.icon_button(refresh_r, Icon::RefreshCw, "Refresh", false, true, IconButtonKind::Standard) {
             self.hist.reload();
         }
         if ui.button(open_r, "Open folder", ButtonKind::Secondary, true) {
@@ -2302,7 +2302,7 @@ impl SettingsState {
             let _ = std::fs::create_dir_all(&dir);
             let _ = shell_open_path(&dir.to_string_lossy());
         }
-        if ui.button_icon(Rect::new(x + 276.0 * s, y, 116.0 * s, H_CTL * s), Icon::Scroll, "Log file", ButtonKind::Secondary, self.paths.log_file.exists()) {
+        if ui.button_icon(Rect::new(x + 276.0 * s, y, 116.0 * s, H_CTL * s), Icon::FileText, "Log file", ButtonKind::Secondary, self.paths.log_file.exists()) {
             let _ = shell_open_path(&self.paths.log_file.to_string_lossy());
         }
         let _ = y;
@@ -3080,6 +3080,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
                 st.surface.clear_images();
                 drop(st);
             }
+            crate::app::on_ui_window_destroyed(hwnd.0 as isize);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),

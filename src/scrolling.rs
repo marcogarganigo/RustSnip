@@ -382,6 +382,7 @@ unsafe extern "system" fn scroll_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 st.surface.clear_images();
                 drop(st);
                 ACTIVE.store(false, Ordering::SeqCst);
+                crate::app::on_ui_window_destroyed(hwnd.0 as isize);
                 if let Some(out) = finish {
                     finish_scrolling(out, auto_tasks, &auto_dest);
                 }

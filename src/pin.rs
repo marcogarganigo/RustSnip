@@ -389,6 +389,7 @@ unsafe extern "system" fn pin_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             if !p.is_null() {
                 drop(Box::from_raw(p));
             }
+            crate::app::on_ui_window_destroyed(hwnd.0 as isize);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),

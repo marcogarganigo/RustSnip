@@ -202,6 +202,7 @@ unsafe extern "system" fn toast_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
             if !ptr.is_null() {
                 drop(Box::from_raw(ptr));
             }
+            crate::app::on_ui_window_destroyed(hwnd.0 as isize);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),

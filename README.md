@@ -6,12 +6,26 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-D66A35?style=flat-square" alt="License: MIT"></a>
+  <a href="https://github.com/marcogarganigo/RustSnip/releases/latest"><img src="https://img.shields.io/github/v/release/marcogarganigo/RustSnip?style=flat-square&color=D66A35" alt="Latest release"></a>
   <a href="#getting-started"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?style=flat-square" alt="Platform: Windows 10 | 11"></a>
   <img src="https://img.shields.io/badge/rust-1.80%2B-DEA584?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.80+">
   <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat-square" alt="PRs welcome"></a>
 </p>
 
 RustSnip is a ShareX-style capture tool built directly on Win32, Direct2D, DirectWrite, DXGI, Media Foundation and WASAPI. It captures, annotates, records, recognizes text, reads QR codes and uploads — from a single small executable.
+
+## Download
+
+<p align="center">
+  <a href="https://github.com/marcogarganigo/RustSnip/releases/latest"><img src="https://img.shields.io/badge/Download-RustSnip%20v0.1.0%20portable%20for%20Windows-D66A35?style=for-the-badge&logo=windows&logoColor=white" alt="Download RustSnip v0.1.0 portable for Windows"></a>
+</p>
+
+<p align="center"><b>RustSnip v0.1.0 — portable for Windows 10 / 11 (64-bit)</b> · 3.64 MiB exe in a 1.9 MiB zip · no installer, no admin rights, no runtime</p>
+
+1. Download **`RustSnip-v0.1.0-portable-win64.zip`** from the [latest release](https://github.com/marcogarganigo/RustSnip/releases/latest).
+2. Unzip the folder anywhere and run **`rustsnip.exe`**.
+
+The zip ships with an empty `portable.flag`, so RustSnip runs in portable mode at once: config, history and captures stay in a `RustSnipData` folder next to the exe. RustSnip starts in the system tray and registers its global hotkeys — press `Ctrl + Shift + H` to open History.
 
 ## Why RustSnip
 
@@ -146,7 +160,7 @@ cd RustSnip
 cargo build --release
 ```
 
-The executable is written to `target\release\rustsnip.exe`. There are no prebuilt binaries yet — build from source for now.
+The executable is written to `target\release\rustsnip.exe`. To use a ready-made build instead, download the portable zip from the [latest release](https://github.com/marcogarganigo/RustSnip/releases/latest).
 
 ### Run
 
@@ -159,6 +173,8 @@ Pass `--portable` (or create an empty file named `portable.flag` next to the exe
 ```powershell
 rustsnip.exe --portable
 ```
+
+The zip on the [releases page](https://github.com/marcogarganigo/RustSnip/releases/latest) already contains `portable.flag`, so it runs in portable mode out of the box.
 
 ### Where data is stored
 
@@ -193,8 +209,9 @@ How RustSnip compares with the Windows screenshot tools (full method and feature
 | Size | 3.64 MiB, one exe | 3.22 MiB (uses .NET/WPF) | 3.67 MiB (MSIX) |
 | First visible window | 42 ms | 85 ms | — |
 | Fullscreen overlay with live capture | 227 ms | — | — |
-| Working set, idle | 10.4 MiB | 25.9 MiB (toolbar) | — |
-| Working set, overlay open (1920 × 1080) | 64.9 MiB | — | 75.2 MiB |
+| Working set, idle in the tray | 0.3–4 MiB (2.1 MiB private) | 25.9 MiB (toolbar) | — |
+| Working set, after closing the last window | 0.6–1.3 MiB | — | — |
+| Working set, overlay open (1920 × 1080) | 61.5 MiB | — | 75.2 MiB |
 | Idle CPU | 0.00% | 0.00% | 0.00% |
 | Video, GIF, OCR, QR, uploads, workflows | Yes | No | No |
 

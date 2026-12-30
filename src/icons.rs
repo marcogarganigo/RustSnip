@@ -1,5 +1,5 @@
 //! Icon set rendered from the official **Lucide** icon library (ISC licence,
-//! https://lucide.dev, v1.96.0). Each variant stores its Lucide SVG geometry,
+//! https://lucide.dev, v1.97.0). Each variant stores its Lucide SVG geometry,
 //! generated once into absolute `M/L/C/Z` path commands on the 24x24 grid
 //! (`icons_lucide.rs`). Drawing goes through `Canvas::icon_path`, which
 //! keeps a cached Direct2D path geometry per icon and strokes it with round
@@ -79,6 +79,9 @@ pub enum Icon {
     Download,
     FolderOpen,
     GitHub,
+    LayoutGrid,
+    RefreshCw,
+    FileText,
 }
 
 mod lucide {
@@ -107,7 +110,7 @@ pub fn draw_icon(c: &mut Canvas, icon: Icon, rect: Rect, color: Color, weight: f
 mod tests {
     use super::*;
 
-    const ALL: [Icon; 69] = [
+    const ALL: [Icon; 72] = [
         Icon::Region, Icon::Freeform, Icon::MultiRegion, Icon::Window, Icon::Monitor, Icon::Fullscreen, Icon::Scroll,
         Icon::Record, Icon::Gif, Icon::Clock, Icon::Ocr, Icon::Qr, Icon::ColorPicker, Icon::Ruler, Icon::Settings,
         Icon::Close, Icon::More, Icon::Arrow, Icon::Rectangle, Icon::Ellipse, Icon::Pen, Icon::Highlighter, Icon::Text,
@@ -117,6 +120,7 @@ mod tests {
         Icon::Search, Icon::History, Icon::Image, Icon::Video, Icon::Crop, Icon::RotateLeft, Icon::RotateRight, Icon::FlipH,
         Icon::FlipV, Icon::Wand, Icon::Resize, Icon::Info, Icon::Warning, Icon::Workflow, Icon::Pointer,
         Icon::Coffee, Icon::Heart, Icon::ExternalLink, Icon::Download, Icon::FolderOpen, Icon::GitHub,
+        Icon::LayoutGrid, Icon::RefreshCw, Icon::FileText,
     ];
 
     #[test]

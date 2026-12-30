@@ -1422,6 +1422,7 @@ unsafe extern "system" fn vt_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 st.surface.clear_images();
                 drop(st);
             }
+            crate::app::on_ui_window_destroyed(hwnd.0 as isize);
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),

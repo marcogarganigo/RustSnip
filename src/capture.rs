@@ -286,10 +286,19 @@ unsafe impl Send for Duplicator {}
 
 const IDLE_RELEASE: Duration = Duration::from_secs(15);
 const MAX_CACHED: usize = 4;
+static DXGI_CACHE: OnceLock<Mutex<Vec<Duplicator>>> = OnceLock::new();
 
 fn dxgi_cache() -> &'static Mutex<Vec<Duplicator>> {
-    static CACHE: OnceLock<Mutex<Vec<Duplicator>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+    DXGI_CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Drop every cached desktop-duplication session (D3D11 device, duplication
+/// object and staging texture). Called when RustSnip goes idle so the GPU
+/// capture resources do not stay in memory between screenshots.
+pub fn release_capture_cache() {
+    if let Some(cache) = DXGI_CACHE.get() {
+        cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
 }
 
 fn dxgi_open(mon: &MonitorInfo) -> Result<Duplicator, String> {

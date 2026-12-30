@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DwmSetWindowAttribute
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcessId};
+use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentProcess, GetCurrentProcessId, SetProcessWorkingSetSize};
 use windows::Win32::UI::Controls::Dialogs::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -21,6 +21,14 @@ pub const WM_APP_BASE: u32 = 0x8000;
 pub const WM_APP_REFRESH: u32 = WM_APP_BASE + 20;
 /// WM_MOUSELEAVE from Win32::UI::Controls (not exported by WindowsAndMessaging).
 pub const WM_MOUSELEAVE: u32 = 0x02A3;
+
+/// Give this process's unused working-set pages back to Windows. The pages
+/// stay valid in standby memory and fault back in quickly on the next action.
+pub fn trim_working_set() {
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
 
 pub fn hinstance() -> HINSTANCE {
     unsafe { GetModuleHandleW(None).map(|h| HINSTANCE(h.0)).unwrap_or_default() }

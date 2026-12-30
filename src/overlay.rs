@@ -829,6 +829,7 @@ unsafe extern "system" fn overlay_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpa
                     let mut sh = app::lock_shared();
                     sh.overlay_active = false;
                 }
+                crate::app::on_ui_window_destroyed(hwnd.0 as isize);
                 if let Some(a) = after {
                     run_after_close(a);
                 }

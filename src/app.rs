@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::*;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -726,6 +726,39 @@ pub fn finish_image_tasks(img: image::RgbaImage, tasks: &Tasks, upload_dest: &st
     }
 }
 
+/// Called from every top-level window when it is destroyed. When no other
+/// RustSnip window is still visible, the shared render caches are dropped and
+/// the working set is trimmed, so an idle tray process gives memory back.
+pub fn on_ui_window_destroyed(closing: isize) {
+    struct Ctx {
+        own: u32,
+        closing: isize,
+        others: bool,
+    }
+    unsafe extern "system" fn scan(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam.0 as *mut Ctx);
+        if hwnd.0 as isize == ctx.closing || !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == ctx.own {
+            ctx.others = true;
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+    let mut ctx = Ctx { own: unsafe { GetCurrentProcessId() }, closing, others: false };
+    unsafe {
+        let _ = EnumWindows(Some(scan), LPARAM(&mut ctx as *mut Ctx as isize));
+    }
+    if !ctx.others {
+        crate::capture::release_capture_cache();
+        crate::gfx::release_idle_gfx();
+        trim_working_set();
+    }
+}
+
 pub fn exit_app() {
     if lock_shared().recording_active {
         crate::toast::show("Recording in progress", "Stop the recording before exiting RustSnip.", crate::toast::ToastKind::Warning);
@@ -1084,6 +1117,11 @@ pub fn run() -> i32 {
                 let _ = PostMessageW(hwnd, WM_APP_COMMAND, WPARAM(cmd), LPARAM(0));
             }
         }
+    }
+
+    // Idle in the tray: give the start-up pages back to Windows.
+    if !snapshot && !already {
+        trim_working_set();
     }
 
     // Message loop

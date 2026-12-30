@@ -1,4 +1,4 @@
-// Lucide icons v1.96.0 - https://lucide.dev
+// Lucide icons v1.97.0 - https://lucide.dev
 // ISC License - Copyright (c) Lucide Icons and Contributors.
 // Generated from the official SVGs; geometry normalized to absolute
 // M/L/C/Z commands on the 24x24 grid (no runtime SVG parsing).
@@ -15,7 +15,7 @@ pub fn data(icon: Icon) -> &'static IconData {
     &ICONS[icon as usize]
 }
 
-static ICONS: [IconData; 69] = [
+static ICONS: [IconData; 72] = [
     // Region -> scan
     IconData { stroke: "M 3 7 L 3 5 C 3 3.9 3.9 3 5 3 L 7 3 M 17 3 L 19 3 C 20.1 3 21 3.9 21 5 L 21 7 M 21 17 L 21 19 C 21 20.1 20.1 21 19 21 L 17 21 M 7 21 L 5 21 C 3.9 21 3 20.1 3 19 L 3 17", fill: "" },
     // Freeform -> lasso
@@ -154,4 +154,10 @@ static ICONS: [IconData; 69] = [
     IconData { stroke: "M 6 14 L 7.5 11.1 C 7.83 10.44 8.5 10.02 9.24 10 L 20 10 C 20.62 10 21.2 10.28 21.58 10.77 C 21.96 11.26 22.09 11.9 21.94 12.5 L 20.4 18.5 C 20.17 19.39 19.37 20.01 18.45 20 L 4 20 C 2.9 20 2 19.1 2 18 L 2 5 C 2 3.9 2.9 3 4 3 L 7.9 3 C 8.58 2.99 9.22 3.33 9.59 3.9 L 10.4 5.1 C 10.77 5.66 11.4 6 12.07 6 L 18 6 C 19.1 6 20 6.9 20 8 L 20 10", fill: "" },
     // GitHub -> github
     IconData { stroke: "M 15 22 L 15 18 C 15.14 16.75 14.78 15.49 14 14.5 C 17 14.5 20 12.5 20 9 C 20.08 7.75 19.73 6.52 19 5.5 C 19.28 4.35 19.28 3.15 19 2 C 19 2 18 2 16 3.5 C 13.36 3 10.64 3 8 3.5 C 6 2 5 2 5 2 C 4.7 3.15 4.7 4.35 5 5.5 C 4.27 6.52 3.92 7.75 4 9 C 4 12.5 7 14.5 10 14.5 C 9.61 14.99 9.32 15.55 9.15 16.15 C 8.98 16.75 8.93 17.38 9 18 L 9 22 M 9 18 C 4.49 20 4 16 2 16", fill: "" },
+    // LayoutGrid -> layout-grid
+    IconData { stroke: "M 4 3 L 9 3 C 9.55 3 10 3.45 10 4 L 10 9 C 10 9.55 9.55 10 9 10 L 4 10 C 3.45 10 3 9.55 3 9 L 3 4 C 3 3.45 3.45 3 4 3 Z M 15 3 L 20 3 C 20.55 3 21 3.45 21 4 L 21 9 C 21 9.55 20.55 10 20 10 L 15 10 C 14.45 10 14 9.55 14 9 L 14 4 C 14 3.45 14.45 3 15 3 Z M 15 14 L 20 14 C 20.55 14 21 14.45 21 15 L 21 20 C 21 20.55 20.55 21 20 21 L 15 21 C 14.45 21 14 20.55 14 20 L 14 15 C 14 14.45 14.45 14 15 14 Z M 4 14 L 9 14 C 9.55 14 10 14.45 10 15 L 10 20 C 10 20.55 9.55 21 9 21 L 4 21 C 3.45 21 3 20.55 3 20 L 3 15 C 3 14.45 3.45 14 4 14 Z", fill: "" },
+    // RefreshCw -> refresh-cw
+    IconData { stroke: "M 3 12 C 3 7.03 7.03 3 12 3 C 14.52 3.01 16.93 3.99 18.74 5.74 L 21 8 M 21 3 L 21 8 L 16 8 M 21 12 C 21 16.97 16.97 21 12 21 C 9.48 20.99 7.07 20.01 5.26 18.26 L 3 16 M 8 16 L 3 16 L 3 21", fill: "" },
+    // FileText -> file-text
+    IconData { stroke: "M 6 22 C 4.9 22 4 21.1 4 20 L 4 4 C 4 2.9 4.9 2 6 2 L 14 2 C 14.64 2 15.25 2.25 15.7 2.71 L 19.29 6.29 C 19.75 6.75 20 7.36 20 8 L 20 20 C 20 21.1 19.1 22 18 22 Z M 14 2 L 14 7 C 14 7.55 14.45 8 15 8 L 20 8 M 10 9 L 8 9 M 16 13 L 8 13 M 16 17 L 8 17", fill: "" },
 ];

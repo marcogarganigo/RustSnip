@@ -7,7 +7,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::OnceLock;
 use windows::core::{w, Interface, PCWSTR, Result as WinResult};
 use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::HWND;
@@ -131,7 +130,7 @@ struct TextKey {
 /// part of the immediate-mode UI, so each distinct (text, format, box) is
 /// shaped once and reused on later frames. The cache is flushed when it grows
 /// past `MAX_LAYOUTS` entries to keep memory flat.
-const MAX_LAYOUTS: usize = 3000;
+const MAX_LAYOUTS: usize = 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct LayoutKey {
@@ -379,9 +378,36 @@ impl Gfx {
     }
 }
 
+/// Pointer to the lazily built `Gfx` (0 = not built yet). Direct2D and
+/// DirectWrite keep device resources alive while their factories exist, so
+/// the whole object is dropped when RustSnip goes idle and rebuilt on the
+/// next paint.
+static GFX: std::sync::Mutex<usize> = std::sync::Mutex::new(0);
+
 pub fn gfx() -> &'static Gfx {
-    static G: OnceLock<Gfx> = OnceLock::new();
-    G.get_or_init(|| Gfx::new().expect("Direct2D/DirectWrite initialization failed"))
+    let mut slot = GFX.lock().unwrap_or_else(|e| e.into_inner());
+    if *slot == 0 {
+        let g = Box::new(Gfx::new().expect("Direct2D/DirectWrite initialization failed"));
+        *slot = Box::into_raw(g) as usize;
+    }
+    unsafe { &*(*slot as *const Gfx) }
+}
+
+/// Drop the Direct2D/DirectWrite factories and their caches. Must only be
+/// called on the UI thread while no window is open (or rendering); the next
+/// `gfx()` call builds everything again.
+pub fn release_idle_gfx() {
+    if std::thread::panicking() {
+        return;
+    }
+    let mut slot = GFX.lock().unwrap_or_else(|e| e.into_inner());
+    if *slot != 0 {
+        let ptr = *slot as *mut Gfx;
+        *slot = 0;
+        unsafe {
+            drop(Box::from_raw(ptr));
+        }
+    }
 }
 
 /// The Direct2D factories are single-threaded. Tests run on parallel threads,

@@ -309,14 +309,12 @@ impl<'a, 'b> Ctx<'a, 'b> {
             fg = self.theme.text_disabled;
         }
         let isz = 16.0 * s;
-        let icon_r = Rect::new(rect.x + 10.0 * s, rect.y + (rect.h - isz) * 0.5, isz, isz);
-        draw_icon(self.c, icon, icon_r, fg, 1.0);
-        let text_x = icon_r.right() + 6.0 * s;
+        let icon_y = rect.y + (rect.h - isz) * 0.5;
         // Centre the icon + label pair as one unit so buttons look balanced at any width.
         let (tw, _) = self.c.measure_text(label, T_BTN * s, W_SEMIBOLD);
         let total = isz + 6.0 * s + tw;
         let start = rect.x + (rect.w - total).max(0.0) * 0.5;
-        draw_icon(self.c, icon, Rect::new(start, icon_r.y, isz, isz), fg, 1.0);
+        draw_icon(self.c, icon, Rect::new(start, icon_y, isz, isz), fg, 1.0);
         self.c.text(
             label,
             Rect::new(start + isz + 6.0 * s, rect.y, (tw + 4.0 * s).min(rect.right() - start - isz - 6.0 * s), rect.h),
@@ -327,7 +325,6 @@ impl<'a, 'b> Ctx<'a, 'b> {
             TVAlign::Middle,
             false,
         );
-        let _ = text_x;
         enabled && self.clicked(rect)
     }
 
