@@ -201,42 +201,50 @@ pub const TRANSPARENT: Color = Color::new(0.0, 0.0, 0.0, 0.0);
 
 /// Convert straight RGBA bytes to premultiplied BGRA bytes (for Direct2D).
 pub fn rgba_to_premultiplied_bgra(rgba: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(rgba.len());
-    for px in rgba.chunks_exact(4) {
+    let mut out = vec![0u8; rgba.len()];
+    for (px, d) in rgba.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
         let a = px[3] as u32;
-        let r = (px[0] as u32 * a + 127) / 255;
-        let g = (px[1] as u32 * a + 127) / 255;
-        let b = (px[2] as u32 * a + 127) / 255;
-        out.extend_from_slice(&[b as u8, g as u8, r as u8, a as u8]);
+        d[0] = ((px[2] as u32 * a + 127) / 255) as u8;
+        d[1] = ((px[1] as u32 * a + 127) / 255) as u8;
+        d[2] = ((px[0] as u32 * a + 127) / 255) as u8;
+        d[3] = a as u8;
     }
     out
 }
 
 /// Convert premultiplied BGRA bytes to straight RGBA bytes.
 pub fn premultiplied_bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bgra.len());
-    for px in bgra.chunks_exact(4) {
-        let a = px[3] as u32;
-        if a == 0 {
-            out.extend_from_slice(&[0, 0, 0, 0]);
-        } else if a == 255 {
-            out.extend_from_slice(&[px[2], px[1], px[0], 255]);
-        } else {
-            let r = ((px[2] as u32 * 255 + a / 2) / a).min(255) as u8;
-            let g = ((px[1] as u32 * 255 + a / 2) / a).min(255) as u8;
-            let b = ((px[0] as u32 * 255 + a / 2) / a).min(255) as u8;
-            out.extend_from_slice(&[r, g, b, a as u8]);
+    let mut out = vec![0u8; bgra.len()];
+    for (px, d) in bgra.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
+        let a = px[3];
+        if a == 255 {
+            d[0] = px[2];
+            d[1] = px[1];
+            d[2] = px[0];
+            d[3] = 255;
+        } else if a != 0 {
+            let a32 = a as u32;
+            d[0] = ((px[2] as u32 * 255 + a32 / 2) / a32).min(255) as u8;
+            d[1] = ((px[1] as u32 * 255 + a32 / 2) / a32).min(255) as u8;
+            d[2] = ((px[0] as u32 * 255 + a32 / 2) / a32).min(255) as u8;
+            d[3] = a;
         }
     }
     out
 }
 
-/// Opaque BGRA (X ignored) to premultiplied BGRA for Direct2D when alpha mode is
-/// premultiplied. For opaque screen pixels this just swaps R and B.
+/// Opaque BGRA (X ignored) to straight RGBA, one 32-bit word per pixel.
 pub fn bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bgra.len());
-    for px in bgra.chunks_exact(4) {
-        out.extend_from_slice(&[px[2], px[1], px[0], 255]);
+    let mut out = vec![0u8; bgra.len()];
+    let n = bgra.len() / 4;
+    let src = bgra.as_ptr();
+    let dst = out.as_mut_ptr();
+    for i in 0..n {
+        // BGRA bytes as a little-endian word = A<<24 | R<<16 | G<<8 | B;
+        // swap R and B, then force alpha to 255.
+        let p = unsafe { (src.add(i * 4) as *const u32).read_unaligned() };
+        let q = (p & 0xFF00_FF00) | ((p & 0xFF) << 16) | ((p >> 16) & 0xFF) | 0xFF00_0000;
+        unsafe { (dst.add(i * 4) as *mut u32).write_unaligned(q) };
     }
     out
 }

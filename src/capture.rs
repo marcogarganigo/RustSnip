@@ -63,24 +63,34 @@ impl CaptureFrame {
             return RgbaImage::new(1, 1);
         }
         let bgra = self.crop_bgra(r);
-        let mut rgba = Vec::with_capacity(bgra.len());
-        for p in bgra.chunks_exact(4) {
-            rgba.extend_from_slice(&[p[2], p[1], p[0], 255]);
-        }
+        let rgba = crate::util::bgra_to_rgba(&bgra);
         RgbaImage::from_raw(cw, ch, rgba).unwrap_or_else(|| RgbaImage::new(1, 1))
     }
 }
 
 /// Copy 32-bit BGRA pixels from `src` into `out` and force the alpha byte to
-/// 255 in the same pass (one loop instead of a copy plus a second alpha pass).
+/// 255 in the same pass, one 32-bit word per pixel.
 #[inline]
 fn copy_force_opaque(src: *const u8, out: &mut [u8]) {
     debug_assert_eq!(out.len() % 4, 0);
     let n = out.len() / 4;
-    unsafe {
-        let s = std::slice::from_raw_parts(src as *const u32, n);
-        for (d, &px) in out.chunks_exact_mut(4).zip(s.iter()) {
-            d.copy_from_slice(&(px | 0xFF00_0000).to_ne_bytes());
+    let dst = out.as_mut_ptr();
+    for i in 0..n {
+        unsafe {
+            let v = (src.add(i * 4) as *const u32).read_unaligned() | 0xFF00_0000;
+            (dst.add(i * 4) as *mut u32).write_unaligned(v);
+        }
+    }
+}
+
+/// Force the alpha byte of a BGRA buffer to 255 in place.
+#[inline]
+fn force_opaque_in_place(buf: *mut u8, len: usize) {
+    debug_assert_eq!(len % 4, 0);
+    for i in 0..len / 4 {
+        unsafe {
+            let p = buf.add(i * 4) as *mut u32;
+            p.write_unaligned(p.read_unaligned() | 0xFF00_0000);
         }
     }
 }
@@ -157,7 +167,6 @@ pub struct GdiCapturer {
     bitmap: HBITMAP,
     old: HGDIOBJ,
     bits: *mut u8,
-    bgra: Vec<u8>,
 }
 
 unsafe impl Send for GdiCapturer {}
@@ -213,13 +222,13 @@ impl GdiCapturer {
                 bitmap,
                 old,
                 bits: bits as *mut u8,
-                bgra: vec![0u8; (width as usize) * (height as usize) * 4],
             })
         }
     }
 
     /// Copy the rectangle at screen coordinates `(x, y)` of our fixed size into
-    /// the internal buffer. Returns opaque BGRA.
+    /// the DIB and return it as opaque BGRA. The alpha byte is forced in place,
+    /// so no second full-frame buffer or copy is needed.
     pub fn capture(&mut self, x: i32, y: i32) -> Result<&[u8], String> {
         unsafe {
             let rop = ROP_CODE(SRCCOPY.0 | 0x4000_0000);
@@ -228,8 +237,9 @@ impl GdiCapturer {
                 res = BitBlt(self.mem_dc, 0, 0, self.width, self.height, self.screen_dc, x, y, SRCCOPY);
             }
             res.map_err(|e| format!("BitBlt failed: {e}"))?;
-            copy_force_opaque(self.bits, &mut self.bgra);
-            Ok(&self.bgra)
+            let len = (self.width as usize) * (self.height as usize) * 4;
+            force_opaque_in_place(self.bits, len);
+            Ok(std::slice::from_raw_parts(self.bits, len))
         }
     }
 
@@ -406,21 +416,23 @@ fn dxgi_grab(dup: &mut Duplicator, fresh: bool) -> Result<Vec<u8>, String> {
             dup.context
                 .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .map_err(|e| format!("Map staging: {e}"))?;
-            let mut out = vec![0u8; (width as usize) * (height as usize) * 4];
+            let w = width as usize;
+            let row_bytes = w * 4;
+            let mut out = vec![0u8; row_bytes * height as usize];
             let mut acc: u32 = 0;
             if !mapped.pData.is_null() {
                 let pitch = mapped.RowPitch as usize;
                 let src = mapped.pData as *const u8;
-                let row = (width as usize) * 4;
+                let dst = out.as_mut_ptr();
+                // Copy, OR every original byte (alpha included) so an all-zero
+                // frame is rejected, and force alpha to 255: one word per pixel.
                 for y in 0..height as usize {
-                    let s = std::slice::from_raw_parts(src.add(y * pitch), row);
-                    let d = &mut out[y * row..(y + 1) * row];
-                    d.copy_from_slice(s);
-                    for px in d.chunks_exact_mut(4) {
-                        // OR every original byte (alpha included) so an all-zero
-                        // frame is rejected exactly like the old full-buffer scan.
-                        acc |= px[0] as u32 | ((px[1] as u32) << 8) | ((px[2] as u32) << 16) | ((px[3] as u32) << 24);
-                        px[3] = 255;
+                    let srow = src.add(y * pitch);
+                    let drow = dst.add(y * row_bytes);
+                    for x in 0..w {
+                        let v = (srow.add(x * 4) as *const u32).read_unaligned();
+                        acc |= v;
+                        (drow.add(x * 4) as *mut u32).write_unaligned(v | 0xFF00_0000);
                     }
                 }
             }
@@ -478,6 +490,11 @@ fn capture_screen_dxgi(vs: IntRect) -> Result<Vec<u8>, String> {
     if mons.is_empty() {
         return Err("no monitors".into());
     }
+    // Single monitor covering the virtual screen (the normal desktop): hand the
+    // grabbed buffer back directly, with no full-screen zero-fill and copy.
+    if mons.len() == 1 && mons[0].rect == vs {
+        return dxgi_capture_monitor(&mons[0]);
+    }
     let vw = vs.w.max(0) as u32;
     let vh = vs.h.max(0) as u32;
     let mut out = vec![0u8; (vw as usize) * (vh as usize) * 4];
@@ -519,10 +536,10 @@ pub fn capture_screen() -> Result<CaptureFrame, String> {
     let start = crate::util::high_res_now();
     let vs = virtual_screen();
     match capture_screen_dxgi(vs) {
-        Ok(bgra) if bgra.iter().any(|&b| b != 0) => {
+        // dxgi_grab already rejects an all-zero frame, so no second full-buffer scan.
+        Ok(bgra) => {
             return Ok(CaptureFrame::from_bgra(vs, bgra, "DXGI", start.elapsed().as_secs_f64() * 1000.0));
         }
-        Ok(_) => crate::app::paths().log("DXGI snapshot came back empty; falling back to GDI."),
         Err(e) => crate::app::paths().log(&format!("DXGI snapshot unavailable ({e}); falling back to GDI.")),
     }
     let frame = capture_screen_gdi_with_start(start);

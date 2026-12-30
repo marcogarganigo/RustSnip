@@ -17,18 +17,18 @@ use crate::theme::Theme;
 use crate::util::{Color, Point, Rect};
 use crate::widgets::{ButtonKind, Ctx, IconButtonKind, UiInput, H_CTL, R_LG, R_MD, R_SM, T_TINY, T_TITLE};
 use std::path::Path;
-use std::time::Instant;
 use windows::core::PCWSTR;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const CLASS_SETTINGS: &str = "RustSnipSettings";
 const WM_APP_SET_TAB: u32 = WM_APP_BASE + 0x40;
 const WM_APP_HISTORY_REFRESH: u32 = WM_APP_BASE + 0x37;
+const WM_APP_FRAME_REFRESH: u32 = WM_APP_BASE + 0x41;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -132,13 +132,14 @@ struct SettingsState {
     hist_view_list: bool,
     status: String,
     error: Option<String>,
-    /// RustSnip logo shown on the About page (decoded once from the embedded 256 px asset).
-    logo: image::RgbaImage,
-    /// Last restored window rect (x, y, w, h): target of the restore animation.
-    normal_rect: Option<(i32, i32, i32, i32)>,
-    zoom_anim: Option<ZoomAnim>,
-    /// True while a zoom animation (including the in-place un-maximise step) runs.
-    zoom_busy: bool,
+    /// RustSnip logo shown on the About page (decoded once per process).
+    logo: &'static image::RgbaImage,
+}
+
+/// Decoded 256 px logo shared by every Settings window open.
+fn logo_image() -> &'static image::RgbaImage {
+    static LOGO: std::sync::OnceLock<image::RgbaImage> = std::sync::OnceLock::new();
+    LOGO.get_or_init(|| app_icon_image(256))
 }
 
 pub fn register(icon: HICON) {
@@ -147,8 +148,9 @@ pub fn register(icon: HICON) {
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             // CS_DBLCLKS is needed for WM_LBUTTONDBLCLK (double-click to open).
-            // CS_DROPSHADOW keeps a soft shadow around the rounded window region.
-            style: CS_DROPSHADOW | CS_DBLCLKS,
+            // The window keeps its standard overlapped style so DWM draws the
+            // native shadow, and the frame is painted inside the client area.
+            style: CS_DBLCLKS,
             lpfnWndProc: Some(settings_proc),
             hInstance: hinstance(),
             hIcon: icon,
@@ -211,19 +213,37 @@ fn hit_win_button(x: f32, y: f32, cw: f32, s: f32) -> Option<WinBtn> {
         .find(|b| win_btn_rect(*b, cw, s).contains(Point::new(x, y)))
 }
 
-/// Invisible frame thickness around a maximised window (DPI scaled). The
-/// client rect is inset by this amount so a maximised window fills the work
-/// area exactly instead of covering the taskbar.
-fn frame_padding(hwnd: HWND) -> i32 {
+/// Main window style: a popup with the native resizable frame and no caption.
+/// The frame is invisible but gives the window its real DWM drop shadow, snap
+/// and resize borders; the title bar and the frame line are drawn in the
+/// client area.
+fn main_style() -> WINDOW_STYLE {
+    WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_CLIPSIBLINGS
+}
+
+fn main_ex_style() -> WINDOW_EX_STYLE {
+    WS_EX_APPWINDOW
+}
+
+/// Invisible resize border of the main window at the given DPI, in physical
+/// pixels (left, top, right, bottom), measured from the window style.
+fn frame_insets_for_dpi(dpi: u32) -> (i32, i32, i32, i32) {
     unsafe {
-        let dpi = GetDpiForWindow(hwnd).max(96);
-        GetSystemMetricsForDpi(SM_CXSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+        let mut r = windows::Win32::Foundation::RECT::default();
+        if AdjustWindowRectExForDpi(&mut r, main_style(), false, main_ex_style(), dpi.max(96)).is_err() {
+            return (0, 0, 0, 0);
+        }
+        ((-r.left).max(0), (-r.top).max(0), r.right.max(0), r.bottom.max(0))
     }
 }
 
+fn frame_insets(hwnd: HWND) -> (i32, i32, i32, i32) {
+    unsafe { frame_insets_for_dpi(GetDpiForWindow(hwnd)) }
+}
+
 /// DWM dark hint on every Windows, plus the rounded-corner preference on
-/// Windows 11 (rounded radius 8 px = `WIN_RADIUS`). Windows 10 ignores that
-/// attribute, so there the corners come from `apply_window_region` instead.
+/// Windows 11 (rounded radius 8 px = `WIN_RADIUS`). Windows 10 keeps the crisp
+/// square frame and the native DWM shadow.
 fn apply_custom_frame(hwnd: HWND, dark: bool) {
     unsafe {
         let v = windows::Win32::Foundation::BOOL(dark as i32);
@@ -232,215 +252,6 @@ fn apply_custom_frame(hwnd: HWND, dark: bool) {
             let pref: u32 = 2; // DWMWCP_ROUND
             let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(33), &pref as *const u32 as *const std::ffi::c_void, 4);
         }
-    }
-}
-
-/// Windows 10 only: clip the window to a rounded rectangle with the same
-/// radius DWM uses on Windows 11 (`WIN_RADIUS`). Maximised windows are square
-/// and carry no region. Windows 11 returns here untouched: DWM does the work.
-fn apply_window_region(hwnd: HWND) {
-    unsafe {
-        if crate::platform::is_windows_11() {
-            return;
-        }
-        if IsZoomed(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
-            let _ = SetWindowRgn(hwnd, None, true);
-            return;
-        }
-        let mut r = windows::Win32::Foundation::RECT::default();
-        if GetWindowRect(hwnd, &mut r).is_err() {
-            return;
-        }
-        let (w, h) = (r.right - r.left, r.bottom - r.top);
-        if w <= 0 || h <= 0 {
-            return;
-        }
-        let s = scale_for_window(hwnd).clamp(1.0, 4.0);
-        let rad = ((WIN_RADIUS * s).round() as i32).clamp(1, (w.min(h) / 2).max(1));
-        // CreateRoundRectRgn includes the right/bottom edge, hence the +1.
-        let rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, rad * 2, rad * 2);
-        if rgn.0.is_null() {
-            return;
-        }
-        // SetWindowRgn owns the region on success.
-        if SetWindowRgn(hwnd, rgn, true) == 0 {
-            let _ = DeleteObject(rgn);
-        }
-    }
-}
-
-/// Duration of the custom maximise/restore animation, in milliseconds.
-const ZOOM_MS: f32 = 170.0;
-const TIMER_ZOOM: usize = 0x5201;
-
-struct ZoomAnim {
-    from: (i32, i32, i32, i32),
-    to: (i32, i32, i32, i32),
-    to_max: bool,
-    start: Instant,
-}
-
-fn window_rect(hwnd: HWND) -> (i32, i32, i32, i32) {
-    unsafe {
-        let mut r = windows::Win32::Foundation::RECT::default();
-        let _ = GetWindowRect(hwnd, &mut r);
-        (r.left, r.top, r.right - r.left, r.bottom - r.top)
-    }
-}
-
-/// Monitor work area of the window, in screen coordinates.
-fn work_area_screen(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
-    unsafe {
-        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-        let mut mi = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
-        if GetMonitorInfoW(mon, &mut mi).as_bool() {
-            let w = &mi.rcWork;
-            Some((w.left, w.top, w.right - w.left, w.bottom - w.top))
-        } else {
-            None
-        }
-    }
-}
-
-/// Remember the restored rect after a user move/resize, unless an animation or
-/// the maximised/minimised state is in control of the window.
-fn remember_normal_rect(hwnd: HWND) {
-    unsafe {
-        if let Some(st) = state(hwnd) {
-            if st.zoom_anim.is_none() && !st.zoom_busy && !IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
-                let r = window_rect(hwnd);
-                if r.2 > 0 && r.3 > 0 {
-                    st.normal_rect = Some(r);
-                }
-            }
-        }
-    }
-}
-
-/// Maximise or restore with a smooth custom glide instead of the native DWM
-/// zoom, which squeezes the final-size content into the old rectangle and looks
-/// laggy. One ease-out cubic curve, driven by a 10 ms timer.
-fn start_zoom(hwnd: HWND, to_max: bool) {
-    unsafe {
-        let Some(st) = state(hwnd) else { return };
-        if IsZoomed(hwnd).as_bool() == to_max || IsIconic(hwnd).as_bool() || st.zoom_busy {
-            return;
-        }
-        let animate = system_animations_enabled() && std::env::var_os("RUSTSNIP_SNAPSHOT_DIR").is_none();
-        let Some(wa) = work_area_screen(hwnd) else {
-            let _ = ShowWindow(hwnd, if to_max { SW_MAXIMIZE } else { SW_RESTORE });
-            return;
-        };
-        let cur = window_rect(hwnd);
-        if !animate || cur.2 <= 0 || cur.3 <= 0 {
-            let _ = ShowWindow(hwnd, if to_max { SW_MAXIMIZE } else { SW_RESTORE });
-            let _ = InvalidateRect(hwnd, None, false);
-            return;
-        }
-        let target = if to_max { wa } else { st.normal_rect.unwrap_or(cur) };
-        if cur == target {
-            let _ = ShowWindow(hwnd, if to_max { SW_MAXIMIZE } else { SW_RESTORE });
-            return;
-        }
-        st.zoom_busy = true;
-        let from = if to_max {
-            st.normal_rect = Some(cur);
-            cur
-        } else {
-            // Leave the maximised state in place, at the work-area rect, with no
-            // native zoom: point the restore rect at the work area and restore
-            // there. The glide then starts from that rect and ends in the saved one.
-            let mut wp = WINDOWPLACEMENT {
-                length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
-                flags: WINDOWPLACEMENT_FLAGS(0),
-                showCmd: 0,
-                ptMinPosition: Default::default(),
-                ptMaxPosition: Default::default(),
-                rcNormalPosition: Default::default(),
-            };
-            if GetWindowPlacement(hwnd, &mut wp).is_ok() {
-                // rcNormalPosition uses workspace coordinates (relative to the primary work area).
-                let mut work = windows::Win32::Foundation::RECT::default();
-                let _ = SystemParametersInfoW(
-                    SPI_GETWORKAREA,
-                    0,
-                    Some(&mut work as *mut _ as *mut std::ffi::c_void),
-                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-                );
-                wp.showCmd = SW_SHOWNORMAL.0 as u32;
-                wp.flags = WINDOWPLACEMENT_FLAGS(0);
-                wp.rcNormalPosition = windows::Win32::Foundation::RECT {
-                    left: wa.0 - work.left,
-                    top: wa.1 - work.top,
-                    right: wa.0 - work.left + wa.2,
-                    bottom: wa.1 - work.top + wa.3,
-                };
-                let _ = SetWindowPlacement(hwnd, &wp);
-            } else {
-                let _ = ShowWindow(hwnd, SW_RESTORE);
-            }
-            window_rect(hwnd)
-        };
-        st.zoom_anim = Some(ZoomAnim { from, to: target, to_max, start: Instant::now() });
-        let _ = SetTimer(hwnd, TIMER_ZOOM, 10, None);
-        step_zoom(hwnd);
-    }
-}
-
-/// One frame of the maximise/restore glide. Time based (not frame based) so the
-/// duration is the same on fast and slow machines.
-fn step_zoom(hwnd: HWND) {
-    unsafe {
-        let Some(st) = state(hwnd) else { return };
-        let Some(anim) = st.zoom_anim.take() else { return };
-        let t = (anim.start.elapsed().as_secs_f32() * 1000.0 / ZOOM_MS).clamp(0.0, 1.0);
-        let (fx, fy, fw, fh) = anim.from;
-        let (tx, ty, tw, th) = anim.to;
-        if t >= 1.0 {
-            let _ = KillTimer(hwnd, TIMER_ZOOM);
-            st.zoom_busy = false;
-            if anim.to_max {
-                // Finish in the maximised state; the window is already at the
-                // work-area rect, so the native step has zero visible travel.
-                let _ = ShowWindow(hwnd, SW_MAXIMIZE);
-            } else {
-                let _ = SetWindowPos(hwnd, None, tx, ty, tw, th, SWP_NOZORDER | SWP_NOACTIVATE);
-            }
-            st.normal_rect = Some(if anim.to_max { anim.from } else { (tx, ty, tw, th) });
-            let _ = InvalidateRect(hwnd, None, false);
-            return;
-        }
-        // Ease-out cubic: quick start, soft landing.
-        let e = 1.0 - (1.0 - t).powi(3);
-        let x = (fx as f32 + (tx - fx) as f32 * e).round() as i32;
-        let y = (fy as f32 + (ty - fy) as f32 * e).round() as i32;
-        let w = (fw as f32 + (tw - fw) as f32 * e).round() as i32;
-        let h = (fh as f32 + (th - fh) as f32 * e).round() as i32;
-        st.zoom_anim = Some(anim);
-        let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-        let _ = InvalidateRect(hwnd, None, false);
-    }
-}
-
-/// True when Windows' "Animate windows when minimizing and maximizing" switch is on.
-fn system_animations_enabled() -> bool {
-    #[repr(C)]
-    struct AnimInfo {
-        cb_size: u32,
-        min_animate: i32,
-    }
-    unsafe {
-        let mut info = AnimInfo { cb_size: std::mem::size_of::<AnimInfo>() as u32, min_animate: 1 };
-        let ok = SystemParametersInfoW(
-            SPI_GETANIMATION,
-            info.cb_size,
-            Some(&mut info as *mut AnimInfo as *mut std::ffi::c_void),
-            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
-        );
-        ok.is_ok() && info.min_animate != 0
     }
 }
 
@@ -480,15 +291,20 @@ pub fn open_settings_tab(tab: Tab) {
             }
         }
         let s = scale_for_point(cursor_pos().0, cursor_pos().1).clamp(1.0, 4.0);
-        let (w, h) = win_size(s);
-        let r = center_on_primary_monitor(w, h);
+        let (cw, ch) = win_size(s);
+        let content = center_on_primary_monitor(cw, ch);
+        // Grow the centered content rect by the invisible resize border so the
+        // visible client area has exactly the requested size.
+        let (pl, pt, pr, pb) = frame_insets_for_dpi((96.0 * s).round() as u32);
+        let (w, h) = (cw + pl + pr, ch + pt + pb);
+        let (x, y) = (content.x - pl, content.y - pt);
         let cfg = app::cfg();
-        let logo = app_icon_image(256);
+        let theme = Theme::from_mode(cfg.theme);
         let st = Box::new(SettingsState {
             hwnd: null_hwnd(),
             surface: Surface::new(null_hwnd()),
             input: UiInput::default(),
-            theme: app::theme(),
+            theme,
             s,
             cursor_kind: CursorKind::Arrow,
             tab,
@@ -508,26 +324,21 @@ pub fn open_settings_tab(tab: Tab) {
             hist_view_list: false,
             status: String::new(),
             error: None,
-            logo,
-            normal_rect: Some((r.x, r.y, w, h)),
-            zoom_anim: None,
-            zoom_busy: false,
+            logo: logo_image(),
         });
         let raw = Box::into_raw(st);
         let title_w = crate::util::wide("RustSnip");
-        // Standard overlapped frame + WM_NCCALCSIZE returning 0 below: the window
-        // looks frameless (no native caption, custom title bar) but keeps the
-        // native minimise, restore, maximise, snap and fade animations, which a
-        // WS_POPUP window does not get. WS_EX_APPWINDOW keeps the taskbar button
-        // and the Alt+Tab entry. The window starts hidden and is shown with the
-        // fade-in below (RUSTSNIP_SNAPSHOT_DIR skips the animation).
+        // Native popup + resizable frame (no caption) keeps the real DWM drop
+        // shadow, native resize borders, snap and the native maximise/restore
+        // animation; the custom title bar fills the client area.
+        // WS_EX_APPWINDOW keeps the taskbar button and the Alt+Tab entry.
         let hwnd = match CreateWindowExW(
-            WS_EX_APPWINDOW,
+            main_ex_style(),
             PCWSTR(class_w.as_ptr()),
             PCWSTR(title_w.as_ptr()),
-            WS_OVERLAPPEDWINDOW,
-            r.x,
-            r.y,
+            main_style(),
+            x,
+            y,
             w,
             h,
             None,
@@ -547,7 +358,6 @@ pub fn open_settings_tab(tab: Tab) {
             s_ref.surface.set_hwnd(hwnd);
             s_ref.s = scale_for_window(hwnd).clamp(1.0, 4.0);
             apply_custom_frame(hwnd, s_ref.theme.dark);
-            apply_window_region(hwnd);
             if s_ref.tab == Tab::History {
                 s_ref.hist.reload();
             }
@@ -555,6 +365,10 @@ pub fn open_settings_tab(tab: Tab) {
         show_main_window(hwnd);
         force_foreground(hwnd.0 as isize);
         let _ = SetFocus(hwnd);
+        // The client grows over the 6 px top glass gap (WM_NCCALCSIZE): once
+        // the window is really on screen, repaint frame and client together so
+        // the native non-client pass leaves no strip over the top of the client.
+        let _ = PostMessageW(hwnd, WM_APP_FRAME_REFRESH, WPARAM(0), LPARAM(0));
     }
 }
 
@@ -1138,8 +952,7 @@ impl SettingsState {
                         Rect::new(0.0, (ih - sh) * 0.5, iw, sh)
                     };
                     let clip_r = (radius - border_w).max(0.0);
-                    let pts = rounded_rect_points(rect.inset(border_w), clip_r);
-                    if ui.c.push_polygon_clip(&pts) {
+                    if ui.c.push_round_clip(rect.inset(border_w), clip_r) {
                         ui.c.draw_image(key, rect, Some(src), 1.0, true);
                         ui.c.pop_polygon_clip();
                     } else {
@@ -2361,33 +2174,6 @@ fn draw_brackets(c: &mut Canvas, r: Rect, color: Color, len: f32, w: f32) {
     c.line(Point::new(rr, b - len), Point::new(rr, b), color, w);
 }
 
-/// Polygon that approximates a rounded rectangle (used as a geometric clip mask).
-fn rounded_rect_points(r: Rect, radius: f32) -> Vec<Point> {
-    let rad = radius.min(r.w * 0.5).min(r.h * 0.5).max(0.0);
-    if rad <= 0.25 {
-        return vec![
-            Point::new(r.x, r.y),
-            Point::new(r.right(), r.y),
-            Point::new(r.right(), r.bottom()),
-            Point::new(r.x, r.bottom()),
-        ];
-    }
-    let corners = [
-        (r.right() - rad, r.y + rad, -std::f32::consts::FRAC_PI_2),
-        (r.right() - rad, r.bottom() - rad, 0.0),
-        (r.x + rad, r.bottom() - rad, std::f32::consts::FRAC_PI_2),
-        (r.x + rad, r.y + rad, std::f32::consts::PI),
-    ];
-    let mut pts = Vec::with_capacity(24);
-    for (cx, cy, start) in corners {
-        for i in 0..=5 {
-            let a = start + (i as f32 / 5.0) * std::f32::consts::FRAC_PI_2;
-            pts.push(Point::new(cx + rad * a.cos(), cy + rad * a.sin()));
-        }
-    }
-    pts
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CompactKind {
     Primary,
@@ -2542,7 +2328,7 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) {
         const LOGO_KEY: u64 = 0x5253_4E49_504C_4F47; // "RSNIPLOG"
         let logo_s = 18.0 * s;
         let logo_r = Rect::new(14.0 * s, (tb_h - logo_s) * 0.5, logo_s, logo_s);
-        if ui.c.ensure_rgba(LOGO_KEY, &st.logo) {
+        if ui.c.ensure_rgba(LOGO_KEY, st.logo) {
             ui.c.draw_image(LOGO_KEY, logo_r, None, 1.0, true);
         }
         ui.c.text("RustSnip", Rect::new(logo_r.right() + 9.0 * s, 0.0, 200.0 * s, tb_h), 13.0 * s, W_SEMIBOLD, theme.text, TAlign::Left, TVAlign::Middle, false);
@@ -2610,7 +2396,8 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) {
                         let _ = ShowWindow(st.hwnd, SW_MINIMIZE);
                     }
                     WinBtn::Max => {
-                        start_zoom(st.hwnd, !zoomed);
+                        // Native DWM maximise/restore animation, same as the caption button.
+                        let _ = ShowWindow(st.hwnd, if zoomed { SW_RESTORE } else { SW_MAXIMIZE });
                     }
                     WinBtn::Close => {
                         st.cancel_capture();
@@ -2755,11 +2542,17 @@ fn draw(c: &mut Canvas, st: &mut SettingsState) {
             st.apply();
         }
         ui.draw_tooltip();
-        // ---- outer window frame: 1 px hairline following the window radius ----
+        // ---- outer window frame: 1 px hairline on the visible edge ----
+        // Windows 11 rounds it with DWM; Windows 10 keeps the crisp square
+        // frame with the native DWM shadow (no aliased window region).
         if !zoomed {
             let full = Rect::new(0.0, 0.0, cw, ch);
-            let col = if theme.dark { Color::new(1.0, 1.0, 1.0, 0.10) } else { Color::new(0.0, 0.0, 0.0, 0.12) };
-            ui.c.stroke_round(full.inset(0.5), (WIN_RADIUS - 0.5) * s, col, 1.0);
+            let col = if theme.dark { Color::new(1.0, 1.0, 1.0, 0.12) } else { Color::new(0.0, 0.0, 0.0, 0.16) };
+            if crate::platform::is_windows_11() {
+                ui.c.stroke_round(full.inset(0.5), (WIN_RADIUS - 0.5) * s, col, 1.0);
+            } else {
+                ui.c.stroke_rect(full.inset(0.5), col, 1.0);
+            }
         }
     }
     st.cursor_kind = input.cursor;
@@ -2776,103 +2569,80 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_GETMINMAXINFO => {
-            // Maximised rect: the monitor work area plus the invisible resize
-            // frame on every side. WM_NCCALCSIZE removes that frame again, so
-            // the client rect is exactly the work area (never over the taskbar).
+            // Maximised window = monitor work area plus the invisible resize
+            // border on every side, so the client rect is exactly the work area
+            // (never over the taskbar).
             let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
+            let (pl, pt, pr, pb) = frame_insets(hwnd);
             let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
             let mut mi = MONITORINFO {
                 cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                 ..Default::default()
             };
             if GetMonitorInfoW(mon, &mut mi).as_bool() {
-                let pad = frame_padding(hwnd);
                 let wk = &mi.rcWork;
                 let mo = &mi.rcMonitor;
-                mmi.ptMaxPosition.x = wk.left - mo.left - pad;
-                mmi.ptMaxPosition.y = wk.top - mo.top - pad;
-                mmi.ptMaxSize.x = (wk.right - wk.left) + pad * 2;
-                mmi.ptMaxSize.y = (wk.bottom - wk.top) + pad * 2;
+                mmi.ptMaxPosition.x = wk.left - mo.left - pl;
+                mmi.ptMaxPosition.y = wk.top - mo.top - pt;
+                mmi.ptMaxSize.x = (wk.right - wk.left) + pl + pr;
+                mmi.ptMaxSize.y = (wk.bottom - wk.top) + pt + pb;
                 mmi.ptMaxTrackSize.x = mmi.ptMaxTrackSize.x.max(mmi.ptMaxSize.x);
                 mmi.ptMaxTrackSize.y = mmi.ptMaxTrackSize.y.max(mmi.ptMaxSize.y);
             }
             // Keep the flat layout usable: below this size the history toolbar
             // and the action bar would overlap.
             let s = scale_for_window(hwnd).clamp(1.0, 4.0);
-            mmi.ptMinTrackSize.x = (980.0 * s).round() as i32;
-            mmi.ptMinTrackSize.y = (620.0 * s).round() as i32;
+            mmi.ptMinTrackSize.x = (980.0 * s).round() as i32 + pl + pr;
+            mmi.ptMinTrackSize.y = (620.0 * s).round() as i32 + pt + pb;
             LRESULT(0)
         }
         WM_NCCALCSIZE => {
-            // Custom frame on a standard window: drop every non-client pixel so
-            // the client area is the whole window and no native caption is ever
-            // laid out. Keeping the WS_OVERLAPPEDWINDOW style is what makes
-            // Windows play its native minimise/restore/maximise animations.
-            // While maximised, inset by the invisible resize frame so the window
-            // fills the work area exactly instead of covering the taskbar.
-            if wparam.0 != 0 && lparam.0 != 0 && IsZoomed(hwnd).as_bool() {
-                let pad = frame_padding(hwnd);
-                if pad > 0 {
-                    let params = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
-                    params.rgrc[0].left += pad;
-                    params.rgrc[0].top += pad;
-                    params.rgrc[0].right -= pad;
-                    params.rgrc[0].bottom -= pad;
-                }
+            // Keep the native frame (and its DWM shadow) on the sides and bottom,
+            // but start the client right under the native top hairline instead
+            // of after the 6 px top glass gap. All four edges then look the same.
+            // A zoomed window keeps the default client (= the work area).
+            let res = DefWindowProcW(hwnd, msg, wparam, lparam);
+            if wparam.0 != 0 && lparam.0 != 0 && !IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+                let p = &mut *(lparam.0 as *mut NCCALCSIZE_PARAMS);
+                let gap = (frame_insets(hwnd).1 - 1).max(0);
+                p.rgrc[0].top -= gap;
             }
-            LRESULT(0)
+            res
         }
-        WM_NCACTIVATE => {
-            // The custom title bar paints across activation changes; tell the
-            // system the non-client area is handled and never draw a caption.
-            LRESULT(1)
-        }
-        WM_NCPAINT => LRESULT(0),
         WM_NCHITTEST => {
-            let Some(st) = state(hwnd) else {
-                return DefWindowProcW(hwnd, msg, wparam, lparam);
-            };
+            // The default proc classifies the invisible resize border and
+            // returns HTCLIENT inside; only the custom title bar is overridden.
+            let default = DefWindowProcW(hwnd, msg, wparam, lparam);
+            if default.0 != HTCLIENT as isize {
+                return default;
+            }
+            let Some(st) = state(hwnd) else { return default };
             let s = st.s;
             let x = (lparam.0 & 0xFFFF) as u16 as i16 as i32;
             let y = ((lparam.0 >> 16) & 0xFFFF) as u16 as i16 as i32;
             let mut pt = windows::Win32::Foundation::POINT { x, y };
             let _ = ScreenToClient(hwnd, &mut pt);
-            let (cw, ch) = client_size(hwnd);
+            let (cw, _) = client_size(hwnd);
             let (cx, cy) = (pt.x as f32, pt.y as f32);
-            if IsZoomed(hwnd).as_bool() {
-                // No resize grips while maximised; caption drag and buttons still work.
-                let hit = if hit_win_button(cx, cy, cw as f32, s).is_some() || cy >= titlebar_h(s) {
-                    HTCLIENT
+            // The client starts 1 px below the window top: keep the full resize
+            // grip along the top edge and its two corners (just above the
+            // caption buttons, which start at WINBTN_TOP).
+            if !IsZoomed(hwnd).as_bool() && cy < WINBTN_TOP * s {
+                let corner = 12.0 * s;
+                if cx < corner {
+                    LRESULT(HTTOPLEFT as isize)
+                } else if cx > cw as f32 - corner {
+                    LRESULT(HTTOPRIGHT as isize)
                 } else {
-                    HTCAPTION
-                };
-                return LRESULT(hit as isize);
-            }
-            let grip = (6.0 * s).round() as i32;
-            let left = pt.x < grip;
-            let right = pt.x >= cw - grip;
-            let top = pt.y < grip;
-            let bottom = pt.y >= ch - grip;
-            let hit = match (left, right, top, bottom) {
-                (true, _, true, _) => HTTOPLEFT,
-                (_, true, true, _) => HTTOPRIGHT,
-                (true, _, _, true) => HTBOTTOMLEFT,
-                (_, true, _, true) => HTBOTTOMRIGHT,
-                (true, _, _, _) => HTLEFT,
-                (_, true, _, _) => HTRIGHT,
-                (_, _, true, _) => HTTOP,
-                (_, _, _, true) => HTBOTTOM,
-                _ => {
-                    if hit_win_button(cx, cy, cw as f32, s).is_some() {
-                        HTCLIENT
-                    } else if cy < titlebar_h(s) {
-                        HTCAPTION
-                    } else {
-                        HTCLIENT
-                    }
+                    LRESULT(HTTOP as isize)
                 }
-            };
-            LRESULT(hit as isize)
+            } else if hit_win_button(cx, cy, cw as f32, s).is_some() {
+                default
+            } else if cy < titlebar_h(s) {
+                LRESULT(HTCAPTION as isize)
+            } else {
+                default
+            }
         }
         WM_ERASEBKGND => LRESULT(1),
         WM_PAINT => {
@@ -2882,41 +2652,9 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         WM_SIZE => {
             if let Some(st) = state(hwnd) {
                 st.s = scale_for_window(hwnd).clamp(1.0, 4.0);
-                apply_window_region(hwnd);
-                if st.zoom_anim.is_none() && !st.zoom_busy {
-                    remember_normal_rect(hwnd);
-                }
                 let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
-        }
-        WM_EXITSIZEMOVE => {
-            remember_normal_rect(hwnd);
-            LRESULT(0)
-        }
-        WM_SYSCOMMAND => {
-            let cmd = (wparam.0 & 0xFFF0) as u32;
-            if cmd == SC_MAXIMIZE {
-                if !IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
-                    start_zoom(hwnd, true);
-                    return LRESULT(0);
-                }
-            } else if cmd == SC_RESTORE {
-                if IsZoomed(hwnd).as_bool() {
-                    start_zoom(hwnd, false);
-                    return LRESULT(0);
-                }
-            }
-            DefWindowProcW(hwnd, msg, wparam, lparam)
-        }
-        WM_TIMER => {
-            if wparam.0 == TIMER_ZOOM {
-                if state(hwnd).map(|st| st.zoom_anim.is_some()).unwrap_or(false) {
-                    step_zoom(hwnd);
-                }
-                return LRESULT(0);
-            }
-            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_MOUSEMOVE => {
             if let Some(st) = state(hwnd) {
@@ -3064,6 +2802,10 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             }
             LRESULT(0)
         }
+        WM_APP_FRAME_REFRESH => {
+            let _ = RedrawWindow(hwnd, None, None, RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+            LRESULT(0)
+        }
         WM_CLOSE => {
             if let Some(st) = state(hwnd) {
                 st.cancel_capture();
@@ -3072,7 +2814,6 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
             LRESULT(0)
         }
         WM_NCDESTROY => {
-            let _ = KillTimer(hwnd, TIMER_ZOOM);
             let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SettingsState;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             if !ptr.is_null() {

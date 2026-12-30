@@ -103,6 +103,7 @@ pub struct Gfx {
     layouts: RefCell<FastMap<LayoutKey, CachedLayout>>,
     round_style: ID2D1StrokeStyle,
     icon_geos: RefCell<FastMap<u16, IconGeo>>,
+    round_clips: RefCell<FastMap<RoundClipKey, ID2D1RoundedRectangleGeometry>>,
 }
 
 /// Cached Direct2D geometry for one icon path (built on first use).
@@ -131,6 +132,17 @@ struct TextKey {
 /// shaped once and reused on later frames. The cache is flushed when it grows
 /// past `MAX_LAYOUTS` entries to keep memory flat.
 const MAX_LAYOUTS: usize = 1024;
+
+/// Quantized rounded-rectangle clip key. Clipped thumbnails repeat their exact
+/// rect and radius every frame, so the geometry is built once and reused.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct RoundClipKey {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    r: u32,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct LayoutKey {
@@ -205,6 +217,7 @@ impl Gfx {
                 layouts: RefCell::new(fast_map_cap(512)),
                 round_style,
                 icon_geos: RefCell::new(fast_map_cap(80)),
+                round_clips: RefCell::new(fast_map_cap(32)),
             })
         }
     }
@@ -436,6 +449,7 @@ pub struct Surface {
     width: u32,
     height: u32,
     rt: Option<ID2D1HwndRenderTarget>,
+    layer: Option<ID2D1Layer>,
     images: FastMap<u64, CachedImage>,
     brushes: FastMap<u32, ID2D1SolidColorBrush>,
 }
@@ -443,7 +457,7 @@ pub struct Surface {
 impl Surface {
     pub fn new(hwnd: HWND) -> Self {
         // A typical window uses 10-30 distinct colours; pre-size both maps.
-        Self { hwnd, width: 0, height: 0, rt: None, images: fast_map(), brushes: fast_map_cap(32) }
+        Self { hwnd, width: 0, height: 0, rt: None, layer: None, images: fast_map(), brushes: fast_map_cap(32) }
     }
 
     pub fn clear_images(&mut self) {
@@ -453,6 +467,7 @@ impl Surface {
     pub fn set_hwnd(&mut self, hwnd: HWND) {
         self.hwnd = hwnd;
         self.rt = None;
+        self.layer = None;
         self.images.clear();
         self.brushes.clear();
         self.width = 0;
@@ -489,12 +504,15 @@ impl Surface {
         let hwnd_props = D2D1_HWND_RENDER_TARGET_PROPERTIES {
             hwnd: self.hwnd,
             pixelSize: D2D_SIZE_U { width: w, height: h },
-            presentOptions: D2D1_PRESENT_OPTIONS_NONE,
+            // Present immediately: a hover frame lands on screen at once instead
+            // of waiting for the next vblank. DWM still paces the final output.
+            presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY,
         };
         let rt = unsafe { g.factory.CreateHwndRenderTarget(&props, &hwnd_props) }?;
         self.rt = Some(rt);
         self.width = w;
         self.height = h;
+        self.layer = None;
         self.images.clear();
         self.brushes.clear();
         Ok(())
@@ -513,6 +531,7 @@ impl Surface {
         let g = gfx();
         if self.ensure_target(g, w, h).is_err() {
             self.rt = None;
+            self.layer = None;
             self.width = 0;
             self.height = 0;
             self.images.clear();
@@ -527,12 +546,21 @@ impl Surface {
             rt.BeginDraw();
         }
         let out = {
-            let mut canvas = Canvas { gfx: g, rt, images: &mut self.images, brushes: &mut self.brushes, w: w as f32, h: h as f32 };
+            let mut canvas = Canvas {
+                gfx: g,
+                rt,
+                images: &mut self.images,
+                brushes: &mut self.brushes,
+                layer: &mut self.layer,
+                w: w as f32,
+                h: h as f32,
+            };
             f(&mut canvas)
         };
         let end = unsafe { rt.EndDraw(None, None) };
         if end.is_err() {
             self.rt = None;
+            self.layer = None;
             self.width = 0;
             self.height = 0;
             self.images.clear();
@@ -556,6 +584,7 @@ pub struct Canvas<'a> {
     rt: &'a ID2D1RenderTarget,
     images: &'a mut FastMap<u64, CachedImage>,
     brushes: &'a mut FastMap<u32, ID2D1SolidColorBrush>,
+    layer: &'a mut Option<ID2D1Layer>,
     w: f32,
     h: f32,
 }
@@ -579,12 +608,15 @@ impl<'a> Canvas<'a> {
             | ((g * 255.0).round() as u32) << 16
             | ((b * 255.0).round() as u32) << 8
             | (a * 255.0).round() as u32;
-        if !self.brushes.contains_key(&key) {
-            let cf = D2D1_COLOR_F { r, g, b, a };
-            let brush = unsafe { self.rt.CreateSolidColorBrush(&cf, None).ok()? };
-            self.brushes.insert(key, brush);
+        let rt = self.rt;
+        let cf = D2D1_COLOR_F { r, g, b, a };
+        match self.brushes.entry(key) {
+            std::collections::hash_map::Entry::Occupied(e) => Some(e.into_mut()),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                let brush = unsafe { rt.CreateSolidColorBrush(&cf, None).ok()? };
+                Some(e.insert(brush))
+            }
         }
-        self.brushes.get(&key)
     }
 
     pub fn clear(&mut self, color: Color) {
@@ -759,6 +791,33 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// Push a clip layer with a geometric mask. One layer object is reused for
+    /// the whole window; the mask reference is released right after PushLayer,
+    /// which copies the parameters.
+    fn push_layer_mask(&mut self, mask: ID2D1Geometry) -> bool {
+        let rt = self.rt;
+        let (w, h) = (self.w, self.h);
+        unsafe {
+            if self.layer.is_none() {
+                *self.layer = rt.CreateLayer(None).ok();
+            }
+            let Some(layer) = self.layer.as_ref() else { return false };
+            let mut params = D2D1_LAYER_PARAMETERS {
+                contentBounds: D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h },
+                geometricMask: std::mem::ManuallyDrop::new(Some(mask)),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: windows::Foundation::Numerics::Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: std::mem::ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS_NONE,
+            };
+            rt.PushLayer(&params, layer);
+            std::mem::ManuallyDrop::drop(&mut params.geometricMask);
+            std::mem::ManuallyDrop::drop(&mut params.opacityBrush);
+        }
+        true
+    }
+
     /// Push a geometric (polygon) clip layer. Returns false when the clip could
     /// not be created; the caller must not call `pop_polygon_clip` in that case.
     pub fn push_polygon_clip(&mut self, pts: &[Point]) -> bool {
@@ -776,24 +835,46 @@ impl<'a> Canvas<'a> {
             if sink.Close().is_err() {
                 return false;
             }
-            let Ok(layer) = self.rt.CreateLayer(None) else { return false };
             let mask: ID2D1Geometry = match geo.cast() {
                 Ok(m) => m,
                 Err(_) => return false,
             };
-            let (w, h) = self.size();
-            let params = D2D1_LAYER_PARAMETERS {
-                contentBounds: D2D_RECT_F { left: 0.0, top: 0.0, right: w, bottom: h },
-                geometricMask: std::mem::ManuallyDrop::new(Some(mask)),
-                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                maskTransform: windows::Foundation::Numerics::Matrix3x2::identity(),
-                opacity: 1.0,
-                opacityBrush: std::mem::ManuallyDrop::new(None),
-                layerOptions: D2D1_LAYER_OPTIONS_NONE,
-            };
-            self.rt.PushLayer(&params, &layer);
-            true
+            self.push_layer_mask(mask)
         }
+    }
+
+    /// Push a rounded-rectangle clip layer. The geometry is built once and
+    /// reused for every frame that clips the same rect with the same radius
+    /// (history thumbnails), so no path object is allocated per frame.
+    pub fn push_round_clip(&mut self, rect: Rect, radius: f32) -> bool {
+        if radius <= 0.01 || rect.w <= 0.0 || rect.h <= 0.0 {
+            return false;
+        }
+        let key = RoundClipKey {
+            x: quant(rect.x),
+            y: quant(rect.y),
+            w: quant(rect.w),
+            h: quant(rect.h),
+            r: quant(radius),
+        };
+        let gfx = self.gfx;
+        if !gfx.round_clips.borrow().contains_key(&key) {
+            let rr = D2D1_ROUNDED_RECT { rect: d2rect(rect), radiusX: radius, radiusY: radius };
+            if let Ok(geo) = unsafe { gfx.factory.CreateRoundedRectangleGeometry(&rr) } {
+                let mut cache = gfx.round_clips.borrow_mut();
+                if cache.len() >= 512 {
+                    cache.clear();
+                }
+                cache.insert(key, geo);
+            }
+        }
+        let cache = gfx.round_clips.borrow();
+        let Some(geo) = cache.get(&key) else { return false };
+        let mask: ID2D1Geometry = match geo.cast() {
+            Ok(m) => m,
+            Err(_) => return false,
+        };
+        self.push_layer_mask(mask)
     }
 
     pub fn pop_polygon_clip(&mut self) {
@@ -1039,8 +1120,17 @@ pub fn render_offscreen_rgba<R>(w: u32, h: u32, f: impl FnOnce(&mut Canvas) -> R
         rt.BeginDraw();
         let mut images: FastMap<u64, CachedImage> = fast_map();
         let mut brushes: FastMap<u32, ID2D1SolidColorBrush> = fast_map_cap(32);
+        let mut layer: Option<ID2D1Layer> = None;
         let out = {
-            let mut canvas = Canvas { gfx: g, rt: &rt, images: &mut images, brushes: &mut brushes, w: w as f32, h: h as f32 };
+            let mut canvas = Canvas {
+                gfx: g,
+                rt: &rt,
+                images: &mut images,
+                brushes: &mut brushes,
+                layer: &mut layer,
+                w: w as f32,
+                h: h as f32,
+            };
             f(&mut canvas)
         };
         rt.EndDraw(None, None).map_err(|e| format!("offscreen EndDraw: {e}"))?;
