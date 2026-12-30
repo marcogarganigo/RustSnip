@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-D66A35?style=flat-square" alt="License: MIT"></a>
-  <a href="https://github.com/marcogarganigo/RustSnip/releases/latest"><img src="https://img.shields.io/github/v/release/marcogarganigo/RustSnip?style=flat-square&color=D66A35" alt="Latest release"></a>
+  <a href="https://github.com/marcogarganigo/RustSnip/releases/latest"><img src="https://img.shields.io/github/v/release/marcogarganigo/RustSnip?style=flat-square&color=D66A35&cacheSeconds=300" alt="Latest release"></a>
   <a href="#getting-started"><img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D6?style=flat-square" alt="Platform: Windows 10 | 11"></a>
   <img src="https://img.shields.io/badge/rust-1.80%2B-DEA584?style=flat-square&logo=rust&logoColor=white" alt="Rust 1.80+">
   <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat-square" alt="PRs welcome"></a>
