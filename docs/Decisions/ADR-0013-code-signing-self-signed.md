@@ -43,4 +43,4 @@ The released `rustsnip.exe` had no Authenticode signature, so Windows showed the
 
 ## Links
 
-- [[Platform-and-Shell]], [[Known-Limitations]], [[ADR-0009-portable-zip-distribution]], [[v0.1.0]]
+- [[Platform-and-Shell]], [[Known-Limitations]], [[ADR-0009-portable-zip-distribution]], [[v0.1.1]]

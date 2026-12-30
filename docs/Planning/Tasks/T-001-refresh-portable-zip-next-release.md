@@ -37,3 +37,4 @@ Prepare and publish the refreshed v0.1.0 release from current `main` (after `b9f
 
 - The release keeps the tag `v0.1.0`, moved to the new commit; the old release and asset are deleted first.
 - A second refresh on 2026-12-30 replaced the asset again after the Settings footer removal and the transparent banner: zip 1,948,911 bytes (1.86 MiB), SHA-256 `b71f0d39be68befabfdcac7f3313b62b30eec599f30c21da67e1b849a91359a1`, exe 3,702,176 bytes, SHA-256 `412d5e8fd8aa46184dd2bb213752876ce2b1fc3ce3d8d39819386ba107a38652`.
+- Superseded by [[v0.1.1]]: the version moved to 0.1.1 on the same code, with new hashes (zip `RustSnip-v0.1.1-portable-win64.zip`, 1,948,870 bytes, SHA-256 `c8117bdea2a0956f80f075bc42fd97d578af6c8d391768508df0e5ccaa585b6a`; exe SHA-256 `4b3a37c1261153a9d2b78cd7d092c9b28806c5b57194d6154925c01f041f772e`).

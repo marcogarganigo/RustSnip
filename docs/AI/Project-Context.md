@@ -14,7 +14,7 @@ Compact brief for a new AI session. Details live in the linked notes; read only 
 ## Identity
 
 - **RustSnip** — a fast, native screen capture suite for Windows 10/11, written in Rust. Capture, annotate, record MP4/GIF, OCR, QR, color picker, ruler, image and video tools, SQLite history. One ~3.5 MiB exe, no web runtime, MIT licence.
-- Repository: `marcogarganigo/RustSnip` (public). Crate version in `Cargo.toml`: `0.1.0`. Latest published release: [[v0.1.0]].
+- Repository: `marcogarganigo/RustSnip` (public). Crate version in `Cargo.toml`: `0.1.1`. Latest published release: [[v0.1.1]].
 
 ## Stack and shape
 
@@ -42,7 +42,7 @@ cargo clippy
 
 ## Current state (2026-12-30)
 
-- v0.1.0 portable zip refreshed from current `main` (commit after `b9fab6e`, 2026-12-30): Settings apply and save at once, uploads/workflows/QR generator removed, squared controls, Settings footer bar removed, `assets/banner.png` rebuilt as a transparent 1280 × 400 RGBA image with the group centred, signed exe.
+- v0.1.1 is the current portable release ([[v0.1.1]]): same code as the final v0.1.0 refresh, with version 0.1.1 in `Cargo.toml` and the exe. Settings apply and save at once, uploads/workflows/QR generator removed, squared controls, Settings footer bar removed, `assets/banner.png` rebuilt as a transparent 1280 × 400 RGBA image with the group centred, signed exe.
 - Current benchmark ([[BENCHMARK]]): exe 3.53 MiB (signed); zip 1.86 MiB; Settings window 20.0 ms; fullscreen overlay 25.0 ms; idle 0.29 MiB WS / 1.93 MiB private; Settings window 30.41 / 24.76 MiB; overlay 60.25 / 36.45 MiB; after close 1.21 / 5.87 MiB; CPU 0.00%; OCR word F1 88.9–100%; 4K OCR 5.14 s.
 - Open tasks: [[T-002-4k-ocr-punctuation]], [[T-003-multi-monitor-overlay-scope]]. Open bugs: none.
 
